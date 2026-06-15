@@ -21,20 +21,23 @@ void handle_error(int val, const char *msg) {
 // 接收线程函数：只负责接收并打印服务器消息
 void *recv_thread(void *arg) {
     int sockfd = (int)(long)arg;
-    char buffer[BUFSIZ];
+    char buf[4096];
+    std::string recv_buffer;
     while (1) {
-        int bytes_read = recv(sockfd, buffer, sizeof(buffer) - 1, 0);
-        if (bytes_read <= 0) {
-            if (bytes_read == 0)
-                printf("\n[服务器关闭了连接]\n");
-            else
-                perror("\nrecv error");
+        int n = recv(sockfd, buf, sizeof(buf), 0);
+        if (n <= 0) {
+            if (n == 0) std::cout << "\n[服务器关闭了连接]" << std::endl;
+            else perror("\nrecv error");
             break;
         }
-        buffer[bytes_read] = '\0';
-        // 直接输出服务器发来的内容（已经包含换行）
-        fputs(buffer, stdout);
-        fflush(stdout);
+        recv_buffer.append(buf, n);
+        size_t pos;
+        while ((pos = recv_buffer.find('\n')) != std::string::npos) {
+            std::string line = recv_buffer.substr(0, pos);
+            recv_buffer.erase(0, pos + 1);
+            // 处理完整的一行消息
+            std::cout << line << std::endl;
+        }
     }
     return NULL;
 }
@@ -136,6 +139,7 @@ int main() {
             perror("send");
             break;
         }
+        printf("\r[%s]: %s\n", username.c_str(), line);
     }
 
     shutdown(clientfd, SHUT_RDWR);
