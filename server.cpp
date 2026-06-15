@@ -92,9 +92,10 @@ bool is_valid_username(const std::string& name) {
 void handle_cmd(int idx, const std::string& cmd) {
     //std::string command=cmd.substr(1); // 去掉 '/'
     std::string command=cmd;
-    if(command.substr(0,4)=="/list"){
+    if(command.substr(0,5)=="/list"){
         printf("处理 list 命令\n");
         if(clients[idx].current_room_id==0){
+            printf("列出所有房间\n");
             char list_msg[BUFFER_SIZE];
             snprintf(list_msg, sizeof(list_msg), ">>> 房间列表 <<<\n");
             for (const auto& pair : rooms) {
@@ -103,6 +104,7 @@ void handle_cmd(int idx, const std::string& cmd) {
             send(clients[idx].fd, list_msg, strlen(list_msg), 0);
             return;
         }
+        printf("列出当前房间成员\n");
         char list_msg[BUFFER_SIZE];
         snprintf(list_msg,sizeof(list_msg),">>> 成员列表 <<<\n");
         for(const auto&pair:rooms[clients[idx].current_room_id].members){
@@ -114,6 +116,7 @@ void handle_cmd(int idx, const std::string& cmd) {
             }
         }
         send(clients[idx].fd,list_msg,strlen(list_msg),0);
+        printf("发送消息？\n");
         return;
     }
 
@@ -132,6 +135,8 @@ void handle_cmd(int idx, const std::string& cmd) {
             return;
         }
         //找到了
+        rooms[clients[idx].current_room_id].members.erase(clients[idx].fd); // 离开当前房间
+
         clients[idx].current_room_id = it->second;
         rooms[it->second].members.insert(clients[idx].fd);
         char join_msg[BUFFER_SIZE];
@@ -173,6 +178,48 @@ void handle_cmd(int idx, const std::string& cmd) {
         for(auto& pair:rooms){
             printf("当前房间: %s, 成员数: %lu\n", pair.second.name.c_str(), pair.second.members.size());
         }
+    }
+
+    else if(command.substr(0,6)=="/leave"){
+        if(clients[idx].current_room_id==defaultRoomId){
+            std::string err_msg="ERR 大厅无法离开\n";
+            send(clients[idx].fd,err_msg.c_str(),err_msg.size(),0);
+
+            return;
+        }
+        //继续普通逻辑，离开房间
+        //用变量存储原来在的房间
+        int tempRoomId=clients[idx].current_room_id;
+        std::string roomString=rooms[clients[idx].current_room_id].name;
+        //离开房间
+        rooms[clients[idx].current_room_id].members.erase(clients[idx].fd); // 离开当前房间
+        char leave_msg[BUFFER_SIZE];
+        snprintf(leave_msg, sizeof(leave_msg), ">>> %s 离开了房间 <<<\n", clients[idx].name.c_str());
+        broadcast_to_room(tempRoomId, leave_msg, clients[idx].fd);
+        snprintf(leave_msg, sizeof(leave_msg), ">>> 已离开房间 <<<\n");
+        send(clients[idx].fd, leave_msg, strlen(leave_msg), 0);
+
+        //如果房间为空，删除
+        if(rooms[tempRoomId].members.size()==0 && tempRoomId!=defaultRoomId){
+            printf("房间id: %d, 成员数: %lu\n", tempRoomId, rooms[tempRoomId].members.size());
+            rooms.erase(tempRoomId);
+            roomNameToId.erase(roomString);
+            for(auto& pair:rooms){
+                printf("当前房间: %s, 成员数: %lu\n", pair.second.name.c_str(), pair.second.members.size());
+            }
+            for(auto& pair:roomNameToId){
+                printf("房间名: %s, 房间id: %d\n", pair.first.c_str(), pair.second);
+            }
+            printf("删除房间\n");
+        }
+        //之后才是离开房间的操作，此时房间id已经变了
+        clients[idx].current_room_id=defaultRoomId;
+        rooms[clients[idx].current_room_id].members.insert(clients[idx].fd);
+        char join_msg[BUFFER_SIZE];
+        snprintf(join_msg, sizeof(join_msg), ">>> %s 加入了大厅 <<<\n", clients[idx].name.c_str());
+        broadcast_to_room(clients[idx].current_room_id, join_msg, clients[idx].fd);
+        snprintf(join_msg, sizeof(join_msg), ">>> 已加入大厅 <<<\n");
+        send(clients[idx].fd, join_msg, strlen(join_msg), 0);
     }
 }
 int main(int argc, char *argv[]) {
