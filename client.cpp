@@ -8,9 +8,10 @@
 #include <pthread.h>
 #include <string>
 #include <iostream>
+#include "json.hpp"
+using json=nlohmann::json;
 #define SERVER_IP "127.0.0.1"
 struct sockaddr_in server_addr;
-
 void handle_error(int val, const char *msg) {
     if (val < 0) {
         perror(msg);
@@ -64,7 +65,11 @@ int connect_and_auth(const std::string &username){
         perror("connect");
         return -1;
     }
-    std::string send_name=username+"\n";
+    json user;
+    user["username"]=username;
+    user["type"]="chat";
+    user["message"]="NULL";
+    std::string send_name=user.dump()+"\n";
     if(send(sock,send_name.c_str(),send_name.size(),0)<0){
         perror("send username");
         close(sock);
@@ -121,25 +126,40 @@ int main() {
     pthread_detach(tid);
 
     // 主线程负责发送消息
-    char line[BUFSIZ];
+    std::string line;
     while (1) {
         // 清空缓冲区并读取一行
-        memset(line, 0, sizeof(line));
-        if (fgets(line, sizeof(line), stdin) == NULL) break;
+       line.clear();
+        std::getline(std::cin, line);
         // 去掉末尾换行符，但保留给服务器发送时加上换行
-        size_t len = strlen(line);
+        size_t len =line.length();
+        json user;
+        user["type"]="chat";
+        user["username"]=username;
+        user["message"]="NULL";
         if (len > 0 && line[len-1] == '\n') line[len-1] = '\0';
-        if (strcmp(line, "exit") == 0) {
-            send(clientfd, "exit\n", 5, 0);
+        //退出
+        if (line=="exit") {
+            send(clientfd, user.dump().c_str(), user.dump().size(),0);
             break;
         }
+        user["message"] = std::string(line);
+        if(line[0]=='/'){
+            user["type"]="command";
+            int firstArgv=0;
+            while(firstArgv<line.length()&&line[firstArgv]!=' ') firstArgv++;
+            while(firstArgv<line.length()&&line[firstArgv]==' ') firstArgv++;
+            user["message"]=line.substr(firstArgv,line.length()-firstArgv);
+            std::cout<<user["message"]<<std::endl;
+        }
         // 发送消息（加上换行作为协议分隔符）
-        std::string msg = std::string(line) + "\n";
+        
+        std::string msg=user.dump()+"\n";
         if (send(clientfd, msg.c_str(), msg.size(), 0) < 0) {
             perror("send");
             break;
         }
-        printf("\r[%s]: %s\n", username.c_str(), line);
+        printf("\r[%s]: %s\n", username.c_str(), line.c_str());
     }
 
     shutdown(clientfd, SHUT_RDWR);
