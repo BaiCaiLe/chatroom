@@ -4,7 +4,6 @@
 #include "room_manager.h"
 #include <cstdio>
 #include <string>
-
 void handle_cmd(int idx, const std::string& cmd) {
     std::string command = cmd;
 

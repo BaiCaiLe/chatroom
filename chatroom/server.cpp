@@ -5,7 +5,9 @@
 #include "command_handler.h"
 #include <sys/select.h>
 #include <arpa/inet.h>
-
+#include "json.hpp"
+#include<iostream>
+using json=nlohmann::json;
 void handle_error(int val, const char *msg) {
     if (val < 0) {
         perror(msg);
@@ -83,39 +85,48 @@ int main() {
         for (int i = 0; i < client_count; i++) {
             int fd = clients[i].fd;
             if (FD_ISSET(fd, &read_fds)) {
+                printf("处理客户端 %d 的数据\n", fd);//成功
                 char buffer[BUFFER_SIZE];
                 int bytes = recv(fd, buffer, sizeof(buffer) - 1, 0);
                 if (bytes <= 0) {
+                    printf("链接断开\n");//客户端断开
                     if (bytes == 0) printf("客户端 %d 正常断开\n", fd);
                     else perror("recv");
                     remove_client(i);
                     i--;  // 调整索引
                     continue;
                 }
-
-                buffer[bytes] = '\0';
-                clients[i].recv_buffer.append(buffer, bytes);
-
+                printf("处理buffer接收数据\n");//成功
+                buffer[bytes] = '\n';
+                clients[i].recv_buffer.append(buffer, bytes);\
+                std::cout<<"这是缓冲区\n\n"<<clients[i].recv_buffer<<"\n\n";
                 size_t pos;
                 while ((pos = clients[i].recv_buffer.find('\n')) != std::string::npos) {
-                    std::string line = clients[i].recv_buffer.substr(0, pos);
+                    printf("while截取\n");
+                    //line 接受也用json
+                    json line = json::parse(clients[i].recv_buffer.substr(0, pos));
+                std::cout<<clients[i].recv_buffer.substr(0, pos)<<'\n';
                     clients[i].recv_buffer.erase(0, pos + 1);
-
+                    std::string type=line["type"];
+                    std::string username=line["username"];
+                    std::string message=line["message"];
+                    std::cout<<"理应处理完毕json"<<'\n';
                     if (clients[i].state == WAITING_FOR_USERNAME) {
                         // 用户名验证
-                        if (is_valid_username(line) && usernames.find(line) == usernames.end()) {
-                            clients[i].name = line;
+                        if (is_valid_username(username) && usernames.find(username) == usernames.end()) {
+                            clients[i].name = username;
                             clients[i].state = CONNECTED;
-                            usernames.insert(line);
+                            usernames.insert(username);
+                            std::cout<<"验证成功\n";
                             send(fd, "OK\n", 3, 0);
 
                             // 加入大厅
                             clients[i].current_room_id = defaultRoomId;
                             rooms[defaultRoomId].members.insert(fd);
 
-                            std::string welcome = ">>> " + line + " 进入了大厅 <<<\n";
+                            std::string welcome = ">>> " + clients[i].name + " 进入了大厅 <<<\n";
                             broadcast_to_room(defaultRoomId, welcome, fd);
-                            printf("用户 %s 已加入，fd=%d\n", line.c_str(), fd);
+                            printf("用户 %s 已加入，fd=%d\n", clients[i].name.c_str(), fd);
                         } else {
                             send(fd, "ERR\n", 4, 0);
                             close(fd);
@@ -124,18 +135,24 @@ int main() {
                             break;
                         }
                     } 
+                    //将此处改为json解析版本
                     else if (clients[i].state == CONNECTED) {
-                        if (line == "exit") {
+                        std::cout<<"进入正常消息处理"<<'\n';
+                        if (message== "exit") {
                             printf("客户端 %s 发送 exit，断开连接\n", clients[i].name.c_str());
                             remove_client(i);
                             i--;
                             break;
                         }
-                        if (line[0] == '/') {
-                            handle_cmd(i, line);
+                        if (type=="command") {
+                            std::cout<<"处理命令"<<'\n';
+                            std::cout<<line.dump(4)<<'\n';
+                            //handle_cmd(i, message);
                             continue;
                         }
-                        std::string msg = "[" + clients[i].name + "]: " + line + "\n";
+                        std::cout<<"正常消息处理"<<'\n';
+                        std::cout<<message<<std::endl;
+                        std::string msg = "[" + clients[i].name + "]: " + message + "\n";
                         broadcast_to_room(clients[i].current_room_id, msg, fd);
                     }
                 }
