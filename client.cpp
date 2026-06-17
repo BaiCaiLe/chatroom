@@ -145,12 +145,12 @@ int main() {
         }
         user["message"] = std::string(line);
         if(line[0]=='/'){
-            user["type"]="command";
             int firstArgv=0;
             while(firstArgv<line.length()&&line[firstArgv]!=' ') firstArgv++;
+            user["type"]=line.substr(1,firstArgv-1);
             while(firstArgv<line.length()&&line[firstArgv]==' ') firstArgv++;
             user["message"]=line.substr(firstArgv,line.length()-firstArgv);
-            std::cout<<user["message"]<<std::endl;
+            //std::cout<<user["message"]<<std::endl;
         }
         // 发送消息（加上换行作为协议分隔符）
         

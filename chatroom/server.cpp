@@ -105,7 +105,7 @@ int main() {
                     printf("while截取\n");
                     //line 接受也用json
                     json line = json::parse(clients[i].recv_buffer.substr(0, pos));
-                std::cout<<clients[i].recv_buffer.substr(0, pos)<<'\n';
+                    std::cout<<clients[i].recv_buffer.substr(0, pos)<<'\n';
                     clients[i].recv_buffer.erase(0, pos + 1);
                     std::string type=line["type"];
                     std::string username=line["username"];
@@ -144,10 +144,10 @@ int main() {
                             i--;
                             break;
                         }
-                        if (type=="command") {
+                        if (type!="chat") {
                             std::cout<<"处理命令"<<'\n';
                             std::cout<<line.dump(4)<<'\n';
-                            //handle_cmd(i, message);
+                            handle_cmd(i, type, message);
                             continue;
                         }
                         std::cout<<"正常消息处理"<<'\n';

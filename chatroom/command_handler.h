@@ -2,6 +2,6 @@
 #define COMMAND_HANDLER_H
 #include <string>
 // 处理客户端命令（传入客户端索引和完整命令字符串）
-void handle_cmd(int client_idx, const std::string& cmd);
+void handle_cmd(int client_idx, const std::string& type,std::string msg);
 
 #endif
