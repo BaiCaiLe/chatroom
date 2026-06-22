@@ -107,9 +107,9 @@ int main() {
                     json line = json::parse(clients[i].recv_buffer.substr(0, pos));
                     std::cout<<clients[i].recv_buffer.substr(0, pos)<<'\n';
                     clients[i].recv_buffer.erase(0, pos + 1);
-                    std::string type=line["type"];
-                    std::string username=line["username"];
-                    std::string message=line["message"];
+                    std::string type=line.value("type","");
+                    std::string username=line.value("username","");
+                    std::string message=line.value("message","");
                     std::cout<<"理应处理完毕json"<<'\n';
                     if (clients[i].state == WAITING_FOR_USERNAME) {
                         // 用户名验证
@@ -138,7 +138,7 @@ int main() {
                     //将此处改为json解析版本
                     else if (clients[i].state == CONNECTED) {
                         std::cout<<"进入正常消息处理"<<'\n';
-                        if (message== "exit") {
+                        if (message == "exit") {
                             printf("客户端 %s 发送 exit，断开连接\n", clients[i].name.c_str());
                             remove_client(i);
                             i--;
@@ -147,7 +147,8 @@ int main() {
                         if (type!="chat") {
                             std::cout<<"处理命令"<<'\n';
                             std::cout<<line.dump(4)<<'\n';
-                            handle_cmd(i, type, message);
+                            json args = line.value("args", json::object());
+                            handle_cmd(i, type, args);
                             continue;
                         }
                         std::cout<<"正常消息处理"<<'\n';

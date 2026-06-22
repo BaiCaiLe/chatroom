@@ -23,12 +23,16 @@ int create_room(const std::string& name, int owner_fd) {
     return newRoom.id;
 }
 
-bool join_room(int client_idx, const std::string& room_name) {
+
+bool join_room(int client_idx, const std::string& room_name,const std::string&password) {
     auto it = roomNameToId.find(room_name);
     if (it == roomNameToId.end()) return false;
     int old_room = clients[client_idx].current_room_id;
     if (old_room != -1) {
         rooms[old_room].members.erase(clients[client_idx].fd);
+    }
+    if (!rooms[it->second].password.empty()&&rooms[it->second].password != password) {
+        return false;   // 密码错误
     }
     int new_room_id = it->second;
     clients[client_idx].current_room_id = new_room_id;
@@ -39,9 +43,25 @@ bool join_room(int client_idx, const std::string& room_name) {
 void leave_room(int client_idx) {
     int old_room = clients[client_idx].current_room_id;
     if (old_room == defaultRoomId) return; // 大厅不可离开
-
+    Room&room=rooms[old_room];
     std::string old_room_name = rooms[old_room].name;
-
+    if(room.owner_fd == clients[client_idx].fd){
+        if (room.members.size() > 1) {
+            // 不能选自己（因为还没从 members 移除）
+            for (int member_fd : room.members) {
+                if (member_fd != clients[client_idx].fd) {
+                    int new_owner_idx = find_client_by_fd(member_fd);
+                    if (new_owner_idx != -1) {
+                        room.owner_fd = member_fd;
+                        room.owner = clients[new_owner_idx].name;
+                        // 广播通知：新房主是 XXX
+                        broadcast_to_room(client_idx, ">>> " + clients[new_owner_idx].name + " 成为新房主 <<<\n", -1);
+                        break;
+                    }
+                }
+            }
+        }
+    }
     // 从原房间移除
     rooms[old_room].members.erase(clients[client_idx].fd);
     std::string leave_msg = ">>> " + clients[client_idx].name + " 离开了房间 <<<\n";

@@ -11,7 +11,7 @@ void init_default_room();
 int create_room(const std::string& name, int owner_fd);
 
 // 加入房间（通过房间名），返回 true 成功
-bool join_room(int client_idx, const std::string& room_name);
+bool join_room(int client_idx, const std::string& room_name,const std::string&password="");
 
 // 离开当前房间并回到大厅
 void leave_room(int client_idx);

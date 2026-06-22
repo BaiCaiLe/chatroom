@@ -9,9 +9,9 @@
 #include <string>
 #include <iostream>
 #include "json.hpp"
-using json=nlohmann::json;
+using json = nlohmann::json;
 #define SERVER_IP "127.0.0.1"
-struct sockaddr_in server_addr;
+
 void handle_error(int val, const char *msg) {
     if (val < 0) {
         perror(msg);
@@ -36,7 +36,7 @@ void *recv_thread(void *arg) {
         while ((pos = recv_buffer.find('\n')) != std::string::npos) {
             std::string line = recv_buffer.substr(0, pos);
             recv_buffer.erase(0, pos + 1);
-            // 处理完整的一行消息
+            // 直接打印服务器发来的内容（已经是格式化好的）
             std::cout << line << std::endl;
         }
     }
@@ -50,58 +50,60 @@ bool isLegalUsername(const std::string &username) {
     }
     return true;
 }
-int connect_and_auth(const std::string &username){
-    int sock=socket(AF_INET,SOCK_STREAM,0);
-    if(sock<0){
+
+int connect_and_auth(const std::string &username) {
+    int sock = socket(AF_INET, SOCK_STREAM, 0);
+    if (sock < 0) {
         perror("socket");
         return -1;
     }
     struct sockaddr_in server_addr;
-    memset(&server_addr,0,sizeof(server_addr));
-    server_addr.sin_family=AF_INET;
-    server_addr.sin_port=htons(8009);
-    inet_pton(AF_INET,SERVER_IP,&server_addr.sin_addr);
-    if(connect(sock,(struct sockaddr*)&server_addr,sizeof(server_addr))<0){
+    memset(&server_addr, 0, sizeof(server_addr));
+    server_addr.sin_family = AF_INET;
+    server_addr.sin_port = htons(8009);
+    inet_pton(AF_INET, SERVER_IP, &server_addr.sin_addr);
+    if (connect(sock, (struct sockaddr*)&server_addr, sizeof(server_addr)) < 0) {
         perror("connect");
         return -1;
     }
-    json user;
-    user["username"]=username;
-    user["type"]="chat";
-    user["message"]="NULL";
-    std::string send_name=user.dump()+"\n";
-    if(send(sock,send_name.c_str(),send_name.size(),0)<0){
-        perror("send username");
+
+    // 发送认证 JSON：{"type":"auth","username":"xxx"}
+    json auth;
+    auth["type"] = "auth";
+    auth["username"] = username;
+    std::string auth_msg = auth.dump() + "\n";
+    if (send(sock, auth_msg.c_str(), auth_msg.size(), 0) < 0) {
+        perror("send auth");
         close(sock);
         return -1;
     }
+
     char ack[10];
-    int n=recv(sock,ack,sizeof(ack)-1,0);
-    if(n<=0){
+    int n = recv(sock, ack, sizeof(ack) - 1, 0);
+    if (n <= 0) {
         printf("服务器无响应\n");
         close(sock);
         return -1;
     }
-    ack[n]='\0';
-    if(strcmp(ack,"OK\n")!=0){
+    ack[n] = '\0';
+    if (strcmp(ack, "OK\n") != 0) {
         printf("用户名无效或已被使用\n");
         close(sock);
         return -1;
     }
     return sock;
 }
+
 int main() {
     std::string username;
-    int sock=-1;
+    int sock = -1;
     while (sock < 0) {
-        // 1. 输入用户名并本地校验
         printf("请输入用户名（数字/字母/下划线，不超过8个字符）: ");
         std::getline(std::cin, username);
         while (username.empty() || username.length() > 8) {
             printf("长度不合法，请重新输入: ");
             std::getline(std::cin, username);
         }
-        // 简单本地字符校验（可根据需要添加）
         bool ok = true;
         for (char c : username) {
             if (!isalnum(c) && c != '_') { ok = false; break; }
@@ -110,14 +112,12 @@ int main() {
             printf("用户名只能包含字母、数字、下划线\n");
             continue;
         }
-
-        // 2. 尝试连接并验证
         sock = connect_and_auth(username);
         if (sock < 0) {
             printf("验证失败，请重新输入用户名。\n");
         }
     }
-    int clientfd=sock;
+    int clientfd = sock;
     printf("验证成功，开始聊天（输入 exit 退出）\n");
 
     // 启动接收线程
@@ -128,38 +128,87 @@ int main() {
     // 主线程负责发送消息
     std::string line;
     while (1) {
-        // 清空缓冲区并读取一行
-       line.clear();
         std::getline(std::cin, line);
-        // 去掉末尾换行符，但保留给服务器发送时加上换行
-        size_t len =line.length();
-        json user;
-        user["type"]="chat";
-        user["username"]=username;
-        user["message"]="NULL";
-        if (len > 0 && line[len-1] == '\n') line[len-1] = '\0';
-        //退出
-        if (line=="exit") {
-            send(clientfd, user.dump().c_str(), user.dump().size(),0);
+        if (line == "exit") {
+            // 发送 exit 作为聊天消息（服务器识别 message=="exit" 断开）
+            json exit_msg;
+            exit_msg["type"] = "chat";
+            exit_msg["message"] = "exit";
+            std::string msg = exit_msg.dump() + "\n";
+            send(clientfd, msg.c_str(), msg.size(), 0);
             break;
         }
-        user["message"] = std::string(line);
-        if(line[0]=='/'){
-            int firstArgv=0;
-            while(firstArgv<line.length()&&line[firstArgv]!=' ') firstArgv++;
-            user["type"]=line.substr(1,firstArgv-1);
-            while(firstArgv<line.length()&&line[firstArgv]==' ') firstArgv++;
-            user["message"]=line.substr(firstArgv,line.length()-firstArgv);
-            //std::cout<<user["message"]<<std::endl;
+
+        // 判断是否是命令（以 '/' 开头）
+        if (!line.empty() && line[0] == '/') {
+            // 去掉 '/'
+            std::string cmd_line = line.substr(1);
+            size_t pos = cmd_line.find(' ');
+            std::string type;
+            std::string args_str;
+            if (pos != std::string::npos) {
+                type = cmd_line.substr(0, pos);
+                args_str = cmd_line.substr(pos + 1);
+            } else {
+                type = cmd_line;
+                args_str = "";
+            }
+
+            json j;
+            json args = json::object();
+            j["type"]=type;
+            // 根据命令解析参数
+            if (type == "join") {
+                // 解析 "房间名 密码" 格式
+                std::string room_name = args_str;
+                std::string pwd;
+                size_t space = args_str.find(' ');
+                if (space != std::string::npos) {
+                room_name = args_str.substr(0, space);
+                pwd = args_str.substr(space + 1);
+            }
+                args["room"] = room_name;
+                if (!pwd.empty()) {
+                args["pwd"] = pwd;
+                }
+            }else if (type == "create") {
+                args["room"] = args_str;   // 创建房间暂不支持密码，保持原样
+            }else if (type == "prv") {
+                // 格式：/prv 用户名 消息
+                size_t sp = args_str.find(' ');
+                if (sp != std::string::npos) {
+                    args["to"] = args_str.substr(0, sp);
+                    args["text"] = args_str.substr(sp + 1);
+                } else {
+                    std::cout << "私聊格式错误，应为：/prv 用户名 消息" << std::endl;
+                    continue;
+                }
+            } else if (type== "psw") {
+                args["password"] = args_str;
+            } else if (type== "list" || type == "leave") {
+                // 无需参数
+            } else {
+                std::cout << "未知命令: " << type << std::endl;
+                continue;
+            }
+            j["args"] = args;
+
+            std::string msg = j.dump() + "\n";
+            if (send(clientfd, msg.c_str(), msg.size(), 0) < 0) {
+                perror("send");
+                break;
+            }
+        } else {
+            // 普通聊天消息
+            json chat;
+            chat["type"] = "chat";
+            chat["message"] = line;
+            std::string msg = chat.dump() + "\n";
+            if (send(clientfd, msg.c_str(), msg.size(), 0) < 0) {
+                perror("send");
+                break;
+            }
         }
-        // 发送消息（加上换行作为协议分隔符）
-        
-        std::string msg=user.dump()+"\n";
-        if (send(clientfd, msg.c_str(), msg.size(), 0) < 0) {
-            perror("send");
-            break;
-        }
-        printf("\r[%s]: %s\n", username.c_str(), line.c_str());
     }
 
     shutdown(clientfd, SHUT_RDWR);

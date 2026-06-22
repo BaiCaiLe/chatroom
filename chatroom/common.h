@@ -31,15 +31,21 @@ struct Client {
     ClientState state;
     std::string recv_buffer;   // 粘包缓冲区
     int current_room_id;       // 当前所在的房间ID，-1表示未加入任何房间
+    std::string own_room;
 };
 
 // 房间结构体
 struct Room {
-    int id;
-    std::string name;
+    int id;//房间id
+    std::string name;//房间名
     std::set<int> members;      // 成员 socket fd 集合
+    std::string topic;//房间主题
+    //房主
     int owner_fd;
-    std::string topic;
+    std:: string owner;//房主名
+    std::set<std::string> admins;   // 管理员
+    bool locked = false;//是否锁定
+    std::string password;//房间密码
 };
 
 #endif

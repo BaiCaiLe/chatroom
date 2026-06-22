@@ -67,3 +67,9 @@ bool is_valid_username(const std::string& name) {
     }
     return true;
 }
+int get_fd_by_username(std::string name){
+    for (int i = 0; i < client_count; ++i) {
+        if (clients[i].name == name&&clients[i].state == CONNECTED) return clients[i].fd;
+    }
+    return -1;
+}
