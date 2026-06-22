@@ -73,3 +73,9 @@ int get_fd_by_username(std::string name){
     }
     return -1;
 }
+int get_idx_by_username(std::string name){
+    for (int i = 0; i < client_count; ++i) {
+        if (clients[i].name == name&&clients[i].state == CONNECTED) return i;
+    }
+    return -1;
+}

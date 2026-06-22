@@ -11,10 +11,14 @@ void init_default_room();
 int create_room(const std::string& name, int owner_fd);
 
 // 加入房间（通过房间名），返回 true 成功
-bool join_room(int client_idx, const std::string& room_name,const std::string&password="");
+JoinRoomResult join_room(int client_idx, const std::string& room_name,const std::string&password="");
 
 // 离开当前房间并回到大厅
-void leave_room(int client_idx);
+int leave_room(int client_idx);
+
+void leave_room_initiative(int client_idx);
+
+void leave_room_passive(int client_idx);
 
 // 广播消息到房间（可排除某个fd）
 void broadcast_to_room(int room_id, const std::string& msg, int exclude_fd);

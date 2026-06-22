@@ -23,4 +23,6 @@ void send_to_client(int fd, const std::string& msg);
 bool is_valid_username(const std::string& name);
 
 int get_fd_by_username(std::string name);
+
+int get_idx_by_username(std::string name);
 #endif

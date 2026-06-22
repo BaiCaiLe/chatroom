@@ -93,7 +93,7 @@ int connect_and_auth(const std::string &username) {
     }
     return sock;
 }
-
+void show_cmd();
 int main() {
     std::string username;
     int sock = -1;
@@ -187,7 +187,19 @@ int main() {
                 args["password"] = args_str;
             } else if (type== "list" || type == "leave") {
                 // 无需参数
-            } else {
+            } else if(type=="kick"){
+                args["user"] = args_str;
+
+            }else if(type=="lock"){
+                args["lock"] = args_str;
+                if(args_str.empty()||(args_str!="on"&&args_str!="off")){
+                    std::cout<<"第二个参数需添加on或off，用来控制房间是否锁定"<<std::endl;
+                    continue;
+                }
+            }else if(type=="help"){
+                show_cmd();
+                continue;
+            }else {
                 std::cout << "未知命令: " << type << std::endl;
                 continue;
             }
@@ -214,4 +226,7 @@ int main() {
     shutdown(clientfd, SHUT_RDWR);
     close(clientfd);
     return 0;
+}
+void show_cmd(){
+
 }
