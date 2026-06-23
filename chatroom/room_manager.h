@@ -32,4 +32,8 @@ std::string get_all_rooms_list();
 bool is_room_owner(int roomId,int client_fd);
 //判断是不是管理员
 bool is_room_admin(int roomId,int client_fd);
+
+//判断用户在不在房间里
+
+bool is_room_member(int roomId,int client_fd);
 #endif

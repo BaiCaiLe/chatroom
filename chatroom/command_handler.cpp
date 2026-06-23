@@ -25,6 +25,7 @@ void handle_cmd(int idx, const std::string& type,const json&args) {
 
     // /join <room_name>
     else if (type=="join") {
+        if(clients[idx].current_room_id==defaultRoomId) rooms[defaultRoomId].members.erase(clients[idx].fd);
         if (!args.contains("room")) {
             send_to_client(clients[idx].fd, "ERR 请输入房间名称\n");
             return;
@@ -49,6 +50,7 @@ void handle_cmd(int idx, const std::string& type,const json&args) {
 
     // /create <room_name>
     else if (type=="create") {
+        if(clients[idx].current_room_id==defaultRoomId) rooms[defaultRoomId].members.erase(clients[idx].fd);
         if (!args.contains("room")) {
             send_to_client(clients[idx].fd, "ERR 请输入房间名称\n");
             return;
@@ -61,21 +63,18 @@ void handle_cmd(int idx, const std::string& type,const json&args) {
         }
         // 离开当前房间（若有）
         if (clients[idx].current_room_id != -1) {
-            int old_room = clients[idx].current_room_id;
-            rooms[old_room].members.erase(clients[idx].fd);
-        // 如果旧房间为空且不是大厅，删除它
-            if (rooms[old_room].members.empty() && old_room != defaultRoomId) {
-            roomNameToId.erase(rooms[old_room].name);
-            rooms.erase(old_room);
-            }
+            leave_room(idx);
         }
+        //加入新的房间
         clients[idx].current_room_id = new_id;
         rooms[new_id].members.insert(clients[idx].fd);
         clients[idx].own_room= room_name;
         std::string ok_msg = ">>> 已创建房间 " + room_name + " <<<\n";
         send_to_client(clients[idx].fd, ok_msg);
         std::string create_broadcast = ">>> " + clients[idx].name + " 创建了房间 <<<\n";
-        broadcast_to_room(new_id, create_broadcast, clients[idx].fd);
+        //创建房间广播
+        broadcast_to_room(defaultRoomId, create_broadcast, clients[idx].fd);
+        
         rooms[new_id].owner_fd = clients[idx].fd;
         rooms[new_id].owner = clients[idx].name;
         return;
@@ -126,11 +125,29 @@ void handle_cmd(int idx, const std::string& type,const json&args) {
         }
     }
     else if(type =="kick"){
-        if(!args.contains("user")||clients[idx].own_room.empty()){
-            send_to_client(clients[idx].fd,"ERR 参数错误\n");
+        printf("kick\n");
+        if (!args.contains("user") || args["user"].get<std::string>().empty()) {
+            send_to_client(clients[idx].fd, "[错误] 请指定要踢出的用户\n");
+            return;
+        }   
+        std::string target = args["user"];
+        if(target==clients[idx].name){
+            send_to_client(clients[idx].fd,"ERR 不能踢自己\n");
             return;
         }
-        if(is_room_owner(clients[idx].current_room_id,clients[idx].fd))leave_room_passive(get_idx_by_username(args["user"]));
+        int target_idx=get_idx_by_username(target);
+        if(is_room_member(clients[idx].current_room_id,target_idx)==false){
+            send_to_client(clients[idx].fd,"ERR 不在房间，无法踢人\n");
+            return;
+        }
+        //终于可以踢人了
+        //1.管理员且不能踢管理员和房主;2.房主随便踢，房主也不能踢自己
+        if((is_room_admin(clients[idx].current_room_id,clients[idx].fd)&&
+            rooms[clients[idx].current_room_id].admins.find(target)!=rooms[clients[idx].current_room_id].admins.end()&&
+            rooms[clients[idx].current_room_id].owner!=target)
+            ||is_room_owner(clients[idx].current_room_id,clients[idx].fd)){
+                leave_room_passive(get_idx_by_username(target));
+            }
     }
     else if(type=="lock"){
         if(is_room_owner(clients[idx].current_room_id,clients[idx].fd)&&args.contains("lock")){

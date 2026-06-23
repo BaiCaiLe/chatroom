@@ -22,31 +22,31 @@ int create_room(const std::string& name, int owner_fd) {
     return newRoom.id;
 }
 
-
+//加入房间应该分为离开原房间和加入新房间两个步骤，稍后再改
 JoinRoomResult join_room(int client_idx, const std::string& room_name,const std::string&password) {
     auto it = roomNameToId.find(room_name);
     if (it == roomNameToId.end()) return JoinRoomResult::ROOM_NOT_FOUND;//房间不存在（没找到）
     if(rooms[it->second].locked) return JoinRoomResult::ROOM_LOCKED;//房间已锁定（管理员禁止进入）
-    
-    int old_room = clients[client_idx].current_room_id;
-    rooms[old_room].members.erase(clients[client_idx].fd);
-    if (old_room != -1) {
-        rooms[old_room].members.erase(clients[client_idx].fd);
-    }
+    //密码错误
     if (!rooms[it->second].password.empty()&&rooms[it->second].password != password) {
         return JoinRoomResult::WRONG_PASSWORD;   // 密码错误
     }
+    //若以上情况均为出现，则加入成功了，执行步骤为：先离开，再加入
+    //离开原房间，函数内自动清除关联
+    leave_room(client_idx);
+    //加入新房间
     int new_room_id = it->second;
     clients[client_idx].current_room_id = new_room_id;
     rooms[new_room_id].members.insert(clients[client_idx].fd);
     return JoinRoomResult::SUCCESS;
 }
-
+//离开房间需要做一些判断：房间无人，要清除；是房主要转交房主，且房间对应的主人也要变；是管理员要清除
 int leave_room(int client_idx) {
     int old_room = clients[client_idx].current_room_id;
     if (old_room == defaultRoomId) return -1; // 大厅不可离开
     Room&room=rooms[old_room];
     std::string old_room_name = rooms[old_room].name;
+    //是房主
     if(room.owner_fd == clients[client_idx].fd){
         if (room.members.size() > 1) {
             // 不能选自己（因为还没从 members 移除）
@@ -67,33 +67,42 @@ int leave_room(int client_idx) {
     }
     // 从原房间移除
     rooms[old_room].members.erase(clients[client_idx].fd);
+    // 是管理员，删除
+    if(room.admins.find(clients[client_idx].name) != room.admins.end()){
+        room.admins.erase(clients[client_idx].name);
+    }
     clients[client_idx].own_room="";
     // 若房间为空且不是大厅，删除房间
     if (rooms[old_room].members.empty()) {
         rooms.erase(old_room);
         roomNameToId.erase(old_room_name);
     }
-    clients[client_idx].own_room="";
-
-    // 加入大厅
-    clients[client_idx].current_room_id = defaultRoomId;
-    rooms[defaultRoomId].members.insert(clients[client_idx].fd);
-    std::string join_msg = ">>> " + clients[client_idx].name + " 加入了大厅 <<<\n";
-    broadcast_to_room(defaultRoomId, join_msg, clients[client_idx].fd);
     return old_room;
 }
 
 void leave_room_passive(int client_idx) {
     int is_leave_success = leave_room(client_idx);
+    // 被踢回大厅，加入大厅
+    clients[client_idx].current_room_id = defaultRoomId;
+    rooms[defaultRoomId].members.insert(clients[client_idx].fd);
+    std::string join_msg = ">>> " + clients[client_idx].name + " 加入了大厅 <<<\n";
+    broadcast_to_room(defaultRoomId, join_msg, clients[client_idx].fd);
     std::string leave_msg = ">>> " + clients[client_idx].name + " 被踢出聊天室 <<<\n";
     broadcast_to_room(is_leave_success, leave_msg, -1);
 }
 void leave_room_initiative(int client_idx){
+    // 主动离开房间，加入大厅
+   
     int is_leave_success = leave_room(client_idx);
     if(is_leave_success==-1) {
         std::string leave_msg = ">>> 大厅禁止离开 <<<\n";
         broadcast_to_room(client_idx, leave_msg, -1);
+        return ;
     }
+    clients[client_idx].current_room_id = defaultRoomId;
+    rooms[defaultRoomId].members.insert(clients[client_idx].fd);
+    std::string join_msg = ">>> " + clients[client_idx].name + " 加入了大厅 <<<\n";
+    broadcast_to_room(defaultRoomId, join_msg, clients[client_idx].fd);
     std::string leave_msg = ">>> " + clients[client_idx].name + " 离开了聊天室 <<<\n";
     broadcast_to_room(is_leave_success, leave_msg, -1);
 }
@@ -139,4 +148,12 @@ bool is_room_admin(int roomId,int client_fd){
         return false; // 房间不存在，肯定不是管理员
     }
     return it->second.admins.find(get_client_name_by_fd(client_fd)) != it->second.admins.end();
+}
+
+bool is_room_member(int roomId,int client_fd){
+    auto it = rooms.find(roomId);
+    if (it == rooms.end()) {
+        return false; // 房间不存在，肯定不是成员
+    }
+    return it->second.members.find(client_fd) != it->second.members.end();
 }
