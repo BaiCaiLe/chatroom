@@ -185,7 +185,7 @@ int main() {
                 }
             } else if (type== "psw") {
                 args["password"] = args_str;
-            } else if (type== "list" || type == "leave") {
+            } else if (type== "list" || type == "leave"||type=="info") {
                 // 无需参数
             } else if(type=="kick"){
                 args["user"] = args_str;
@@ -199,6 +199,11 @@ int main() {
             }else if(type=="help"){
                 show_cmd();
                 continue;
+            }
+            else if(type=="topic"){
+                args["topic"] = args_str;
+            }else if(type=="setadmin"){
+                args["user"] = args_str;
             }else {
                 std::cout << "未知命令: " << type << std::endl;
                 continue;

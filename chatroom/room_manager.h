@@ -28,5 +28,8 @@ std::string get_room_member_list(int room_id);
 
 // 获取所有房间列表（格式化字符串）
 std::string get_all_rooms_list();
-
+//判断是不是房主
+bool is_room_owner(int roomId,int client_fd);
+//判断是不是管理员
+bool is_room_admin(int roomId,int client_fd);
 #endif

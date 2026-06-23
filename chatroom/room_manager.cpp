@@ -29,6 +29,7 @@ JoinRoomResult join_room(int client_idx, const std::string& room_name,const std:
     if(rooms[it->second].locked) return JoinRoomResult::ROOM_LOCKED;//房间已锁定（管理员禁止进入）
     
     int old_room = clients[client_idx].current_room_id;
+    rooms[old_room].members.erase(clients[client_idx].fd);
     if (old_room != -1) {
         rooms[old_room].members.erase(clients[client_idx].fd);
     }
@@ -72,6 +73,7 @@ int leave_room(int client_idx) {
         rooms.erase(old_room);
         roomNameToId.erase(old_room_name);
     }
+    clients[client_idx].own_room="";
 
     // 加入大厅
     clients[client_idx].current_room_id = defaultRoomId;
@@ -121,4 +123,20 @@ std::string get_all_rooms_list() {
         result += pair.second.name + "\n";
     }
     return result;
+}
+
+bool is_room_owner(int room_id,int client_fd){
+    auto it = rooms.find(room_id);
+    if (it == rooms.end()) {
+        return false; // 房间不存在，肯定不是房主
+    }
+    return it->second.owner_fd == client_fd;
+}
+
+bool is_room_admin(int roomId,int client_fd){
+    auto it = rooms.find(roomId);
+    if (it == rooms.end()) {
+        return false; // 房间不存在，肯定不是管理员
+    }
+    return it->second.admins.find(get_client_name_by_fd(client_fd)) != it->second.admins.end();
 }

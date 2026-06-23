@@ -76,6 +76,8 @@ void handle_cmd(int idx, const std::string& type,const json&args) {
         send_to_client(clients[idx].fd, ok_msg);
         std::string create_broadcast = ">>> " + clients[idx].name + " 创建了房间 <<<\n";
         broadcast_to_room(new_id, create_broadcast, clients[idx].fd);
+        rooms[new_id].owner_fd = clients[idx].fd;
+        rooms[new_id].owner = clients[idx].name;
         return;
     }
 
@@ -115,8 +117,7 @@ void handle_cmd(int idx, const std::string& type,const json&args) {
     }
     else if(type=="psw"){
         //确实是房主
-        if(clients[idx].state==CONNECTED&&clients[idx].current_room_id!=defaultRoomId&&
-        !clients[idx].own_room.empty()){
+        if(is_room_owner(clients[idx].current_room_id,clients[idx].fd)){
             rooms[clients[idx].current_room_id].password=args["password"];
             send_to_client(clients[idx].fd,">>> 已设置房间密码 <<<\n");
         }
@@ -129,11 +130,10 @@ void handle_cmd(int idx, const std::string& type,const json&args) {
             send_to_client(clients[idx].fd,"ERR 参数错误\n");
             return;
         }
-        leave_room_passive(get_idx_by_username(args["user"]));
+        if(is_room_owner(clients[idx].current_room_id,clients[idx].fd))leave_room_passive(get_idx_by_username(args["user"]));
     }
     else if(type=="lock"){
-        if(clients[idx].state==CONNECTED&&clients[idx].current_room_id!=defaultRoomId&&
-        !clients[idx].own_room.empty()&&args.contains("lock")){
+        if(is_room_owner(clients[idx].current_room_id,clients[idx].fd)&&args.contains("lock")){
                 if(args["lock"]=="on"){
                     rooms[clients[idx].current_room_id].locked=true;
                     send_to_client(clients[idx].fd,">>> 已锁定房间 <<<\n");
@@ -145,6 +145,30 @@ void handle_cmd(int idx, const std::string& type,const json&args) {
         }
         else{
             send_to_client(clients[idx].fd,"ERR 状态错误，无法锁定房间\n");
+        }
+    }
+    else if(type=="topic"){
+        if(is_room_owner(clients[idx].current_room_id,clients[idx].fd)&&args.contains("topic")){
+            rooms[clients[idx].current_room_id].topic=args["topic"];
+            send_to_client(clients[idx].fd,">>> 已设置房间主题 <<<\n");
+        }
+        else{
+            send_to_client(clients[idx].fd,"ERR 状态错误，无法设置主题\n");
+        }
+    }else if(type=="info"){
+        std::string roomnametopic=rooms[clients[idx].current_room_id].name+" "+rooms[clients[idx].current_room_id].topic;
+        std::string info_msg=">>> 房间名: "+roomnametopic+"\n";
+        std::string locked=rooms[clients[idx].current_room_id].locked?"已锁定":"未锁定";
+        info_msg+=">>> 是否锁定: "+locked+"\n";
+        info_msg+=">>> 房间密码: "+rooms[clients[idx].current_room_id].password+"\n";
+        send_to_client(clients[idx].fd,info_msg);
+    }else if(type=="setadmin"){
+        if(is_room_owner(clients[idx].current_room_id,clients[idx].fd)&&args.contains("user")){
+            rooms[clients[idx].current_room_id].admins.insert(args["user"]);
+            send_to_client(clients[idx].fd,">>> 已设置管理员 <<<\n");
+        }
+        else{
+            send_to_client(clients[idx].fd,"ERR 状态错误，无法设置管理员\n");
         }
     }
     // 未知命令
