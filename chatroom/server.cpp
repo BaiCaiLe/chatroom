@@ -40,7 +40,7 @@ int main() {
 
     fd_set read_fds;
     int max_fd;
-
+    init_commands();
     while (1) {
         FD_ZERO(&read_fds);
         FD_SET(serverfd, &read_fds);

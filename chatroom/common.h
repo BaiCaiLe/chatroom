@@ -30,7 +30,7 @@ struct Client {
     std::string name;
     ClientState state;
     std::string recv_buffer;   // 粘包缓冲区
-    int current_room_id;       // 当前所在的房间ID，-1表示未加入任何房间
+    int current_room_id = -1;     // 优化升级，从单个房间改为可以同时加入多个房间
     std::string own_room;
 };
 

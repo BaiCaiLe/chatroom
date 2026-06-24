@@ -74,8 +74,12 @@ int get_fd_by_username(std::string name){
     return -1;
 }
 int get_idx_by_username(std::string name){
+    printf("clientcount=%d\n",client_count);
     for (int i = 0; i < client_count; ++i) {
-        if (clients[i].name == name&&clients[i].state == CONNECTED) return i;
+        if (clients[i].name == name&&clients[i].state == CONNECTED) {
+            printf("找到了客户端fd为%d\n,client_count = %d",clients[i].fd,client_count);
+            return i;
+        }
     }
     return -1;
 }

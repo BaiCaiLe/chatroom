@@ -32,6 +32,7 @@ JoinRoomResult join_room(int client_idx, const std::string& room_name,const std:
         return JoinRoomResult::WRONG_PASSWORD;   // 密码错误
     }
     //若以上情况均为出现，则加入成功了，执行步骤为：先离开，再加入
+
     //离开原房间，函数内自动清除关联
     leave_room(client_idx);
     //加入新房间
@@ -41,9 +42,9 @@ JoinRoomResult join_room(int client_idx, const std::string& room_name,const std:
     return JoinRoomResult::SUCCESS;
 }
 //离开房间需要做一些判断：房间无人，要清除；是房主要转交房主，且房间对应的主人也要变；是管理员要清除
+//离开房间，函数内需要做的就是清除掉原房间关联
 int leave_room(int client_idx) {
     int old_room = clients[client_idx].current_room_id;
-    if (old_room == defaultRoomId) return -1; // 大厅不可离开
     Room&room=rooms[old_room];
     std::string old_room_name = rooms[old_room].name;
     //是房主
@@ -73,7 +74,7 @@ int leave_room(int client_idx) {
     }
     clients[client_idx].own_room="";
     // 若房间为空且不是大厅，删除房间
-    if (rooms[old_room].members.empty()) {
+    if (rooms[old_room].members.empty()&&old_room != defaultRoomId) {
         rooms.erase(old_room);
         roomNameToId.erase(old_room_name);
     }
@@ -81,6 +82,7 @@ int leave_room(int client_idx) {
 }
 
 void leave_room_passive(int client_idx) {
+    //被动离开，不会在大厅离开，所以不用做判断
     int is_leave_success = leave_room(client_idx);
     // 被踢回大厅，加入大厅
     clients[client_idx].current_room_id = defaultRoomId;
@@ -91,8 +93,13 @@ void leave_room_passive(int client_idx) {
     broadcast_to_room(is_leave_success, leave_msg, -1);
 }
 void leave_room_initiative(int client_idx){
+    //主动离开，在大厅离开的时候要做出禁止
+    if(clients[client_idx].current_room_id==defaultRoomId){
+        std::string leave_msg = ">>> 大厅禁止离开 <<<\n";
+        broadcast_to_room(client_idx, leave_msg, -1);
+        return ;
+    }
     // 主动离开房间，加入大厅
-   
     int is_leave_success = leave_room(client_idx);
     if(is_leave_success==-1) {
         std::string leave_msg = ">>> 大厅禁止离开 <<<\n";
@@ -153,7 +160,22 @@ bool is_room_admin(int roomId,int client_fd){
 bool is_room_member(int roomId,int client_fd){
     auto it = rooms.find(roomId);
     if (it == rooms.end()) {
+        printf("房间不存在\n");
         return false; // 房间不存在，肯定不是成员
+    
     }
-    return it->second.members.find(client_fd) != it->second.members.end();
+    for(auto its:it->second.members){
+        printf("its = %d\n",its);
+    }
+    for(auto its:it->second.members){
+        printf("its = %d\n",its);
+    }
+    //找到这个人
+    if(it->second.members.find(client_fd) != it->second.members.end()){
+        printf("找到了\n");
+        return true;
+    }else{
+        printf("没找到\n");
+        return false;
+    }
 }
