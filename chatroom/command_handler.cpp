@@ -48,8 +48,8 @@ static void cmd_join(int idx,const json&args){
             send_to_client(clients[idx].fd, "房间已锁定，暂时无法加入\n");
         }else if(join_ret==JoinRoomResult::ROOM_NOT_FOUND){
             send_to_client(clients[idx].fd, "房间不存在\n");
-        }
-        return;
+    }
+    return;
 }
 static void cmd_kick(int idx,const json&args){
         printf("kick\n");
