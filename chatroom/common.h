@@ -43,7 +43,7 @@ struct Room {
     //房主
     int owner_fd;
     std:: string owner;//房主名
-    std::set<std::string> admins;   // 管理员
+    std::set<int> admins;   // 管理员的fd集合
     bool locked = false;//是否锁定
     std::string password;//房间密码
 };

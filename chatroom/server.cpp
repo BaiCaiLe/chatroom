@@ -92,6 +92,7 @@ int main() {
                     printf("链接断开\n");//客户端断开
                     if (bytes == 0) printf("客户端 %d 正常断开\n", fd);
                     else perror("recv");
+                    leave_room(i);
                     remove_client(i);
                     i--;  // 调整索引
                     continue;
@@ -128,6 +129,7 @@ int main() {
                             broadcast_to_room(defaultRoomId, welcome, fd);
                             printf("用户 %s 已加入，fd=%d\n", clients[i].name.c_str(), fd);
                         } else {
+                            //客户端离线、名字不合法，断开连接
                             send(fd, "ERR\n", 4, 0);
                             close(fd);
                             remove_client(i);
@@ -140,6 +142,7 @@ int main() {
                         std::cout<<"进入正常消息处理"<<'\n';
                         if (message == "exit") {
                             printf("客户端 %s 发送 exit，断开连接\n", clients[i].name.c_str());
+                            leave_room(i);
                             remove_client(i);
                             i--;
                             break;

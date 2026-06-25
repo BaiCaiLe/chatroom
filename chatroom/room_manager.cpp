@@ -69,8 +69,8 @@ int leave_room(int client_idx) {
     // 从原房间移除
     rooms[old_room].members.erase(clients[client_idx].fd);
     // 是管理员，删除
-    if(room.admins.find(clients[client_idx].name) != room.admins.end()){
-        room.admins.erase(clients[client_idx].name);
+    if(room.admins.find(clients[client_idx].fd) != room.admins.end()){
+        room.admins.erase(clients[client_idx].fd);
     }
     clients[client_idx].own_room="";
     // 若房间为空且不是大厅，删除房间
@@ -148,13 +148,13 @@ bool is_room_owner(int room_id,int client_fd){
     }
     return it->second.owner_fd == client_fd;
 }
-
+//判断是不是管理员
 bool is_room_admin(int roomId,int client_fd){
     auto it = rooms.find(roomId);
     if (it == rooms.end()) {
         return false; // 房间不存在，肯定不是管理员
     }
-    return it->second.admins.find(get_client_name_by_fd(client_fd)) != it->second.admins.end();
+    return it->second.admins.find(client_fd) != it->second.admins.end();
 }
 
 bool is_room_member(int roomId,int client_fd){

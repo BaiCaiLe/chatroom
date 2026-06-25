@@ -202,9 +202,10 @@ int main() {
             }
             else if(type=="topic"){
                 args["topic"] = args_str;
-            }else if(type=="setadmin"){
+            }else if(type=="setadmin"||type=="unsetadmin"){
                 args["user"] = args_str;
-            }else {
+            }
+            else {
                 std::cout << "未知命令: " << type << std::endl;
                 continue;
             }
