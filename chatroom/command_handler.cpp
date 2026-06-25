@@ -77,13 +77,16 @@ static void cmd_kick(int idx,const json&args){
             return;
         }
         //终于可以踢人了
-        //1.管理员且不能踢管理员和房主;2.房主随便踢，房主也不能踢自己
-        if((is_room_admin(clients[idx].current_room_id,clients[idx].fd)&&
-            rooms[clients[idx].current_room_id].admins.find(target_fd)!=rooms[clients[idx].current_room_id].admins.end()&&
-            rooms[clients[idx].current_room_id].owner!=target)
-            ||is_room_owner(clients[idx].current_room_id,clients[idx].fd)){
+        //发起人是房主
+        bool is_owner=is_room_owner(clients[idx].current_room_id,clients[idx].fd);
+        //发起人是管理员
+        bool is_admin=is_room_admin(clients[idx].current_room_id,clients[idx].fd);
+        //目标人是普通用户
+        bool is_target_common=!is_room_owner(clients[idx].current_room_id,target_fd)&&!is_room_admin(clients[idx].current_room_id,target_fd);
+        //房主||(管理员&&踢掉普通用户)
+        if(is_owner||(is_admin&&is_target_common)){
                 leave_room_passive(get_idx_by_username(target));
-            }
+        }
         else{
             send_to_client(clients[idx].fd,"ERR 状态错误，无法踢人\n");
         }
