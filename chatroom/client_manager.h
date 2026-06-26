@@ -22,6 +22,8 @@ void send_to_client(int fd, const std::string& msg);
 // 用户名合法性检查
 bool is_valid_username(const std::string& name);
 
+bool is_valid_password(const std::string& password);
+
 int get_fd_by_username(std::string name);
 
 int get_idx_by_username(std::string name);

@@ -6,7 +6,7 @@ void init_default_room() {
     Room defaultRoom;
     defaultRoom.id = defaultRoomId;
     defaultRoom.name = "大厅";
-    defaultRoom.owner_fd = -1;
+    defaultRoom.owner_uid= -1;
     defaultRoom.topic = "欢迎来到聊天室大厅！";
     rooms[defaultRoomId] = defaultRoom;
 }
@@ -16,7 +16,7 @@ int create_room(const std::string& name, int owner_fd) {
     Room newRoom;
     newRoom.id = nextRoomId++;
     newRoom.name = name;
-    newRoom.owner_fd = owner_fd;
+    newRoom.owner_uid = owner_fd;
     rooms[newRoom.id] = newRoom;
     roomNameToId[name] = newRoom.id;
     return newRoom.id;

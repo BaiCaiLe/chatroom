@@ -5,13 +5,14 @@
 #include <cstring>
 
 int add_client(int fd) {
-    if (client_count >= MAX_CLIENTS) return -1;
-    clients[client_count].fd = fd;
-    clients[client_count].name.clear();
-    clients[client_count].state = WAITING_FOR_USERNAME;
-    clients[client_count].recv_buffer.clear();
-    clients[client_count].current_room_id = -1;
-    return client_count++;
+    if (pending_clients.find(fd) != pending_clients.end()) return -1; // 已存在
+    Client new_client;
+    new_client.fd = fd;
+    new_client.uid = -1;
+    new_client.state = WAITING_FOR_USERNAME;
+    new_client.recv_buffer.clear();
+    pending_clients[fd] = new_client;
+    return fd;
 }
 
 void remove_client(int idx) {
@@ -39,7 +40,6 @@ void remove_client(int idx) {
 
     close(clients[idx].fd);
     // 用最后一个覆盖当前
-    clients[idx] = clients[client_count - 1];
     client_count--;
 }
 
@@ -63,6 +63,13 @@ void send_to_client(int fd, const std::string& msg) {
 bool is_valid_username(const std::string& name) {
     if (name.empty() || name.size() > 20) return false;
     for (char c : name) {
+        if (!isalnum(c) && c != '_') return false;
+    }
+    return true;
+}
+bool is_valid_password(const std::string& password) {
+    if (password.empty() || password.size() > 20) return false;
+    for (char c : password) {
         if (!isalnum(c) && c != '_') return false;
     }
     return true;
