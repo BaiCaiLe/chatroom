@@ -34,19 +34,16 @@ struct Client {
     int uid;//用户id,作为唯一标识符
     std::string password;//用户密码
 };
-//std::string own_room;
 
 // 房间结构体
 struct Room {
     int id;//房间id
     std::string name;//房间名
-    std::set<int> members;      // 成员 socket fd 集合
     std::set<int> members_uid;//成员 uid 集合
     std::string topic;//房间主题
     //房主
     int owner_uid;
     std:: string owner;//房主名
-    std::set<int> admins;   // 管理员的fd集合
     std::set<int> admins_uid;//管理员的uid集合
     bool locked = false;//是否锁定
     std::string password;//房间密码

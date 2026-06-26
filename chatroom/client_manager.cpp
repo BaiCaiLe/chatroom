@@ -12,49 +12,36 @@ int add_client(int fd) {
     new_client.state = WAITING_FOR_USERNAME;
     new_client.recv_buffer.clear();
     pending_clients[fd] = new_client;
+    printf("add_client，fd = %d\n", fd);
     return fd;
 }
 
-void remove_client(int idx) {
-    if (idx < 0 || idx >= client_count) return;
+// client_manager.cpp
+void remove_client(int uid) {
+    auto it = clients.find(uid);
+    if (it == clients.end()) return;
 
-    // 已认证用户：广播离开消息并清理用户名
-    if (clients[idx].state == CONNECTED && !clients[idx].name.empty()) {
-        std::string leave_msg = ">>> " + clients[idx].name + " 离开了聊天室 <<<\n";
-        broadcast_to_room(clients[idx].current_room_id, leave_msg, -1);
-        usernames.erase(clients[idx].name);
+    Client &client = it->second;
+
+    // 1. 从所有房间的 members_uid 中移除
+    for (auto &room_pair : rooms) {
+        room_pair.second.members_uid.erase(uid);
     }
 
-    // 从房间中移除成员
-    if (clients[idx].current_room_id != -1) {
-        auto it = rooms.find(clients[idx].current_room_id);
-        if (it != rooms.end()) {
-            it->second.members.erase(clients[idx].fd);
-            // 房间为空且不是大厅 -> 删除房间
-            if (it->second.members.empty() && clients[idx].current_room_id != defaultRoomId) {
-                roomNameToId.erase(it->second.name);
-                rooms.erase(it);
-            }
-        }
+    // 2. 从 uid_to_fd 移除并关闭 fd
+    auto fd_it = uid_to_fd.find(uid);
+    if (fd_it != uid_to_fd.end()) {
+        close(fd_it->second);
+        uid_to_fd.erase(fd_it);
     }
 
-    close(clients[idx].fd);
-    // 用最后一个覆盖当前
-    client_count--;
+    // 3. 可选：从 name_to_uid 中删除（如果你希望彻底清除，可保留）
+    // name_to_uid.erase(client.name);
+
+    // 4. 从 clients 中删除
+    clients.erase(it);
 }
 
-int find_client_by_fd(int fd) {
-    for (int i = 0; i < client_count; ++i) {
-        if (clients[i].fd == fd) return i;
-    }
-    return -1;
-}
-
-std::string get_client_name_by_fd(int fd) {
-    int idx = find_client_by_fd(fd);
-    if (idx != -1) return clients[idx].name;
-    return "";
-}
 
 void send_to_client(int fd, const std::string& msg) {
     send(fd, msg.c_str(), msg.size(), 0);
@@ -74,19 +61,9 @@ bool is_valid_password(const std::string& password) {
     }
     return true;
 }
-int get_fd_by_username(std::string name){
-    for (int i = 0; i < client_count; ++i) {
-        if (clients[i].name == name&&clients[i].state == CONNECTED) return clients[i].fd;
-    }
-    return -1;
+int get_uid_by_username(const std::string& name){
+    auto it = name_to_uid.find(name);
+    if(it == name_to_uid.end()) return -1;
+    return it->second;
 }
-int get_idx_by_username(std::string name){
-    printf("clientcount=%d\n",client_count);
-    for (int i = 0; i < client_count; ++i) {
-        if (clients[i].name == name&&clients[i].state == CONNECTED) {
-            printf("找到了客户端fd为%d\n,client_count = %d",clients[i].fd,client_count);
-            return i;
-        }
-    }
-    return -1;
-}
+

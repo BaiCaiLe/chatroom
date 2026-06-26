@@ -1,0 +1,47 @@
+{
+    "next_uid": 11,
+    "users": [
+        {
+            "current_room_id": 0,
+            "name": "lsl",
+            "password": "qwerty",
+            "uid": 5
+        },
+        {
+            "current_room_id": 0,
+            "name": "222",
+            "password": "111111",
+            "uid": 3
+        },
+        {
+            "current_room_id": 0,
+            "name": "lele",
+            "password": "123456",
+            "uid": 2
+        },
+        {
+            "current_room_id": 0,
+            "name": "lishile",
+            "password": "123456",
+            "uid": 4
+        },
+        {
+            "current_room_id": 0,
+            "name": "le",
+            "password": "123456",
+            "uid": 1
+        },
+        {
+            "current_room_id": 0,
+            "name": "1098",
+            "password": "2380231",
+            "uid": 6
+        },
+        {
+            "current_room_id": 0,
+            "name": "111125",
+            "password": "20983674",
+            "uid": 8
+        }
+    ]
+}

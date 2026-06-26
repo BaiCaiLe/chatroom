@@ -50,8 +50,14 @@ bool isLegalUsername(const std::string &username) {
     }
     return true;
 }
-
-int connect_and_auth(const std::string &username) {
+bool is_valid_password(const std::string& password) {
+    if (password.empty() || password.size() > 20) return false;
+    for (char c : password) {
+        if (!isalnum(c) && c != '_') return false;
+    }
+    return true;
+}
+int connect_and_auth(const std::string &username, const std::string &password) {
     int sock = socket(AF_INET, SOCK_STREAM, 0);
     if (sock < 0) {
         perror("socket");
@@ -67,10 +73,11 @@ int connect_and_auth(const std::string &username) {
         return -1;
     }
 
-    // 发送认证 JSON：{"type":"auth","username":"xxx"}
+    // 发送认证 JSON
     json auth;
     auth["type"] = "auth";
     auth["username"] = username;
+    auth["password"] = password;
     std::string auth_msg = auth.dump() + "\n";
     if (send(sock, auth_msg.c_str(), auth_msg.size(), 0) < 0) {
         perror("send auth");
@@ -78,19 +85,41 @@ int connect_and_auth(const std::string &username) {
         return -1;
     }
 
-    char ack[10];
-    int n = recv(sock, ack, sizeof(ack) - 1, 0);
-    if (n <= 0) {
-        printf("服务器无响应\n");
+    // ----- 修改开始：读取完整响应行 -----
+    std::string response;
+    char buf[256];
+    bool found_newline = false;
+    while (!found_newline) {
+        int n = recv(sock, buf, sizeof(buf) - 1, 0);
+        if (n <= 0) {
+            printf("服务器无响应\n");
+            close(sock);
+            return -1;
+        }
+        buf[n] = '\0';
+        response.append(buf, n);
+        // 检查是否包含换行符
+        size_t pos = response.find('\n');
+        if (pos != std::string::npos) {
+            // 只保留第一行（包含换行符），其余数据留在缓冲区（但实际已全部读入，因为recv可能多读，但没关系）
+            // 为了简单，我们截取到换行符，并忽略多余数据（但多余数据会在后续接收线程中处理）
+            response = response.substr(0, pos + 1); // 包含换行符
+            found_newline = true;
+            // 注意：如果recv读入了多于一行，多余数据会在接收线程中继续读取，但因为我们是在这里recv，而接收线程还没启动，所以多余数据还在socket缓冲区，不影响。
+            // 但是我们不希望将多余数据留在应用程序缓冲区，所以就不管了，让内核缓冲区保留。
+            // 因为我们只读了第一行，多余的仍在socket缓冲区，接收线程会读取。
+            break;
+        }
+    }
+    // 判断响应
+    if (response.find("OK") != 0) {
+        printf("认证失败: %s", response.c_str());
         close(sock);
         return -1;
     }
-    ack[n] = '\0';
-    if (strcmp(ack, "OK\n") != 0) {
-        printf("用户名无效或已被使用\n");
-        close(sock);
-        return -1;
-    }
+    // 响应成功，但可能还有后续消息（如广播），这些将由接收线程处理
+    // ----- 修改结束 -----
+
     return sock;
 }
 void show_cmd();
@@ -112,7 +141,14 @@ int main() {
             printf("用户名只能包含字母、数字、下划线\n");
             continue;
         }
-        sock = connect_and_auth(username);
+        printf("请输入密码:");
+        std::string password;
+        std::getline(std::cin, password);
+        sock = connect_and_auth(username,password);
+        while(!is_valid_password(password)){
+            printf("密码不合法，只能含有字母、数字、下划线，请重新输入: ");
+            std::getline(std::cin, password);
+        }
         if (sock < 0) {
             printf("验证失败，请重新输入用户名。\n");
         }

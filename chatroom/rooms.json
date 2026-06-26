@@ -1,0 +1,16 @@
+{
+    "next_room_id": 1,
+    "rooms": [
+        {
+            "admins_uid": [],
+            "id": 0,
+            "locked": false,
+            "members_uid": [],
+            "name": "大厅",
+            "owner": "",
+            "owner_uid": -1,
+            "password": "",
+            "topic": "欢迎来到聊天室大厅！"
+        }
+    ]
+}

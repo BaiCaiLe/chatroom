@@ -1,6 +1,6 @@
 # 编译器设置
 CXX = g++
-CXXFLAGS = -std=c++11 -pthread -I.
+CXXFLAGS = -std=c++17 -pthread -I.
 
 # 目标可执行文件名
 TARGET = chat_server

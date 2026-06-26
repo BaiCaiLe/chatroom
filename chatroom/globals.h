@@ -5,7 +5,9 @@
 #include <map>
 #include <set>
 #include <string>
-#include "json.hpp"
+#include "json.hpp"// globals.h 末尾添加
+#include <pthread.h>
+extern pthread_mutex_t global_mutex;
 // 全局变量声明（定义在 globals.cpp）
 extern std::unordered_map<int,Client> clients;//uid -> Client
 extern std::set<std::string> usernames;

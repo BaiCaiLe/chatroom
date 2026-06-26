@@ -4,7 +4,8 @@
 using json = nlohmann::json;
 
 std::unordered_map<int,Client> clients;//uid -> Client
-std::unordered_map<std::string,int> name_to_uid;//fd -> Client
+std::unordered_map<int, Client> pending_clients;
+std::unordered_map<std::string,int> name_to_uid;//用户名->uid
 std::set<std::string> usernames;//用户名
 std::map<int, Room> rooms;
 std::map<std::string, int> roomNameToId;
@@ -14,7 +15,9 @@ const int defaultRoomId = 0;
 int client_uid = 0;
 int client_count = 0;
 int next_uid=1;
+pthread_mutex_t global_mutex = PTHREAD_MUTEX_INITIALIZER;
 void save_users() {
+    printf("save_users\n");
     json j;
     j["next_uid"] = next_uid;
 
