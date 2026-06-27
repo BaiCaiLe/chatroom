@@ -112,11 +112,11 @@ int connect_and_auth(const std::string &username, const std::string &password) {
         }
     }
     // 判断响应
-    if (response.find("OK") != 0) {
-        printf("认证失败: %s", response.c_str());
-        close(sock);
-        return -1;
-    }
+    if (response.rfind("ERR", 0) == 0) {   // 如果以 "ERR" 开头
+    printf("认证失败: %s", response.c_str());
+    close(sock);
+    return -1;
+}
     // 响应成功，但可能还有后续消息（如广播），这些将由接收线程处理
     // ----- 修改结束 -----
 
@@ -144,11 +144,14 @@ int main() {
         printf("请输入密码:");
         std::string password;
         std::getline(std::cin, password);
-        sock = connect_and_auth(username,password);
-        while(!is_valid_password(password)){
+        // 先校验密码合法性
+        while (!is_valid_password(password)) {
             printf("密码不合法，只能含有字母、数字、下划线，请重新输入: ");
             std::getline(std::cin, password);
         }
+
+        // 密码合法后再尝试连接
+        sock = connect_and_auth(username, password);
         if (sock < 0) {
             printf("验证失败，请重新输入用户名。\n");
         }

@@ -26,7 +26,7 @@ int create_room(const std::string& name, int owner_uid) {
     return newRoom.id;
 }
 
-//加入房间应该分为离开原房间和加入新房间两个步骤，稍后再改
+//加入房间应该分为离开原房间和加入新房间两个步骤
 JoinRoomResult join_room(int client_idx, const std::string& room_name,const std::string&password) {
     auto it = roomNameToId.find(room_name);
     if (it == roomNameToId.end()) return JoinRoomResult::ROOM_NOT_FOUND;//房间不存在（没找到）
@@ -35,14 +35,14 @@ JoinRoomResult join_room(int client_idx, const std::string& room_name,const std:
     if (!rooms[it->second].password.empty()&&rooms[it->second].password != password) {
         return JoinRoomResult::WRONG_PASSWORD;   // 密码错误
     }
-    //若以上情况均为出现，则加入成功了，执行步骤为：先离开，再加入
+    //若以上情况均未出现，则加入成功了，执行步骤为：先离开，再加入
 
-    //离开原房间，函数内自动清除关联
+    //离开原房间，函数内自动清除原房间关联
     leave_room(client_idx);
     //加入新房间
     int new_room_id = it->second;
     clients[client_idx].current_room_id = new_room_id;
-    rooms[new_room_id].members_uid.insert(clients[client_idx].uid);
+    rooms[new_room_id].members_uid.insert(client_idx);
     return JoinRoomResult::SUCCESS;
 }
 //离开房间需要做一些判断：房间无人，要清除；是房主要转交房主，且房间对应的主人也要变；是管理员要清除
@@ -104,11 +104,6 @@ void leave_room_initiative(int client_idx){
     }
     // 主动离开房间，加入大厅
     int is_leave_success = leave_room(client_idx);
-    if(is_leave_success==-1) {
-        std::string leave_msg = ">>> 大厅禁止离开 <<<\n";
-        broadcast_to_room(client_idx, leave_msg, -1);
-        return ;
-    }
     clients[client_idx].current_room_id = defaultRoomId;
     rooms[defaultRoomId].members_uid.insert(clients[client_idx].uid);
     std::string join_msg = ">>> " + clients[client_idx].name + " 加入了大厅 <<<\n";
@@ -121,7 +116,7 @@ void broadcast_to_room(int room_id, const std::string& msg, int exclude_uid) {
     if (it == rooms.end()) return;
     for (int member_uid : it->second.members_uid) {
         if (member_uid != exclude_uid) {
-            send(clients[member_uid].fd, msg.c_str(), msg.size(), 0);
+            send(uid_to_fd[member_uid], msg.c_str(), msg.size(), 0);
         }
     }
 }

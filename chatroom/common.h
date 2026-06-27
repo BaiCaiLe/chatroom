@@ -21,12 +21,13 @@
 // 客户端状态
 enum ClientState {
     WAITING_FOR_USERNAME,
-    CONNECTED
+    CONNECTED,
+    OFFLINE
 };
 
 // 客户端结构体
 struct Client {
-    int fd;
+    //int fd;
     std::string name;
     ClientState state;
     std::string recv_buffer;   // 粘包缓冲区

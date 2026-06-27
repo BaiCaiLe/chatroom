@@ -16,6 +16,8 @@ extern std::map<std::string, int> roomNameToId; // 房间名 -> room_id
 extern std::unordered_map<std::string,int> name_to_uid;//
 extern std::unordered_map<int, int> uid_to_fd;  // uid -> fd
 extern std::unordered_map<int, Client> pending_clients; // 未认证连接: fd -> Client
+extern std::unordered_map<int, int> uid_to_fd;
+extern std::unordered_map<int, int> fd_to_uid;
 extern int nextRoomId;
 extern const int defaultRoomId;                 // 大厅ID = 0
 extern int client_uid;

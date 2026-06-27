@@ -7,9 +7,10 @@
 int add_client(int fd) {
     if (pending_clients.find(fd) != pending_clients.end()) return -1; // 已存在
     Client new_client;
-    new_client.fd = fd;
     new_client.uid = -1;
     new_client.state = WAITING_FOR_USERNAME;
+    new_client.name="";
+    new_client.password="";
     new_client.recv_buffer.clear();
     pending_clients[fd] = new_client;
     printf("add_client，fd = %d\n", fd);
@@ -21,25 +22,23 @@ void remove_client(int uid) {
     auto it = clients.find(uid);
     if (it == clients.end()) return;
 
-    Client &client = it->second;
-
-    // 1. 从所有房间的 members_uid 中移除
+    // 1. 从所有房间的成员列表中移除
     for (auto &room_pair : rooms) {
         room_pair.second.members_uid.erase(uid);
     }
 
-    // 2. 从 uid_to_fd 移除并关闭 fd
+    // 2. 从在线映射表中删除，并关闭 socket
     auto fd_it = uid_to_fd.find(uid);
     if (fd_it != uid_to_fd.end()) {
-        close(fd_it->second);
+        int fd = fd_it->second;
+        close(fd);
         uid_to_fd.erase(fd_it);
+        fd_to_uid.erase(fd);   // 新增：清理反向映射
     }
 
-    // 3. 可选：从 name_to_uid 中删除（如果你希望彻底清除，可保留）
-    // name_to_uid.erase(client.name);
-
-    // 4. 从 clients 中删除
-    clients.erase(it);
+    // 3. 重置持久化状态（不涉及 fd）
+    it->second.state = WAITING_FOR_USERNAME;
+    it->second.recv_buffer.clear();
 }
 
 

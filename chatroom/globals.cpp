@@ -9,7 +9,8 @@ std::unordered_map<std::string,int> name_to_uid;//用户名->uid
 std::set<std::string> usernames;//用户名
 std::map<int, Room> rooms;
 std::map<std::string, int> roomNameToId;
-std::unordered_map<int, int> uid_to_fd;
+std::unordered_map<int, int> uid_to_fd;//uid -> fd
+std::unordered_map<int,int> fd_to_uid;//fd -> uid
 int nextRoomId = 1;
 const int defaultRoomId = 0;
 int client_uid = 0;
@@ -53,37 +54,34 @@ void load_users() {
         json j;
         file >> j;
 
-        // 恢复 next_uid
         next_uid = j.value("next_uid", 1);
 
-        // 清空现有内存数据（防止重复加载）
+        // 清空现有数据
         clients.clear();
         name_to_uid.clear();
+        usernames.clear();   // 新增：清空用户名集合
 
-        // 恢复每个用户
         for (const auto& user_json : j["users"]) {
             Client c;
             c.uid = user_json["uid"];
             c.name = user_json["name"];
             c.password = user_json.value("password", "");
-            c.current_room_id = user_json.value("current_room_id", 0); // 默认大厅
-
-            // 运行时字段初始化为“未连接”状态
-            c.fd = -1;
+            c.current_room_id = user_json.value("current_room_id", 0);
             c.state = WAITING_FOR_USERNAME;
             c.recv_buffer.clear();
 
             clients[c.uid] = c;
             name_to_uid[c.name] = c.uid;
+            usernames.insert(c.name);   // 新增：加入用户名集合
         }
 
         std::cout << "[系统] 成功加载 " << clients.size() << " 个用户" << std::endl;
 
     } catch (const std::exception& e) {
         std::cerr << "[错误] 加载用户数据失败: " << e.what() << std::endl;
-        // 如果文件损坏，清空以免出错
         clients.clear();
         name_to_uid.clear();
+        usernames.clear();   // 新增：异常时也清空
         next_uid = 1;
     }
 }
