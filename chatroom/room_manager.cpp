@@ -116,7 +116,9 @@ void broadcast_to_room(int room_id, const std::string& msg, int exclude_uid) {
     if (it == rooms.end()) return;
     for (int member_uid : it->second.members_uid) {
         if (member_uid != exclude_uid) {
-            send(uid_to_fd[member_uid], msg.c_str(), msg.size(), 0);
+            auto it_fd = uid_to_fd.find(member_uid);
+            if (it_fd == uid_to_fd.end()) continue;
+            send(it_fd->second, msg.c_str(), msg.size(), 0);
         }
     }
 }

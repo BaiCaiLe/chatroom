@@ -1,5 +1,5 @@
 {
-    "next_room_id": 2,
+    "next_room_id": 3,
     "rooms": [
         {
             "admins_uid": [],
@@ -11,21 +11,6 @@
             "owner_uid": -1,
             "password": "",
             "topic": "欢迎来到聊天室大厅！"
-        },
-        {
-            "admins_uid": [],
-            "id": 1,
-            "locked": false,
-            "members_uid": [
-                1,
-                3,
-                4
-            ],
-            "name": "home",
-            "owner": "le",
-            "owner_uid": 3,
-            "password": "",
-            "topic": ""
         }
     ]
 }

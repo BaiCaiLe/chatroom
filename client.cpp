@@ -163,7 +163,8 @@ int main() {
     pthread_t tid;
     pthread_create(&tid, NULL, recv_thread, (void*)(long)clientfd);
     pthread_detach(tid);
-
+    printf("欢迎来到聊天室\n");
+    send(clientfd, "1\n", 2, 0);
     // 主线程负责发送消息
     std::string line;
     while (1) {

@@ -277,6 +277,7 @@ int main() {
             client.recv_buffer.append(buffer, bytes);
 
             size_t pos;
+            bool disconnected=false;
             while ((pos = client.recv_buffer.find('\n')) != std::string::npos) {
                 std::string line = client.recv_buffer.substr(0, pos);
                 client.recv_buffer.erase(0, pos + 1);
@@ -297,6 +298,7 @@ int main() {
                             for (auto &room_pair : rooms) {
                                 room_pair.second.members_uid.erase(uid);
                             }
+                            disconnected=true;
                             break;
                         }
                         std::string msg = "[" + client.name + "]: " + message + "\n";
@@ -309,6 +311,7 @@ int main() {
                     std::cerr << "消息解析错误: " << e.what() << std::endl;
                 }
             }
+            if(disconnected) continue;
             ++it;
         }
     }
