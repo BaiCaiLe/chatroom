@@ -5,14 +5,8 @@
 #include <cstring>
 
 int add_client(int fd) {
-    if (pending_clients.find(fd) != pending_clients.end()) return -1; // 已存在
-    Client new_client;
-    new_client.uid = -1;
-    new_client.state = WAITING_FOR_USERNAME;
-    new_client.name="";
-    new_client.password="";
-    new_client.recv_buffer.clear();
-    pending_clients[fd] = new_client;
+    if (pending_buffers.find(fd) != pending_buffers.end()) return -1; // 已存在
+    pending_buffers[fd] = "";
     printf("add_client，fd = %d\n", fd);
     return fd;
 }

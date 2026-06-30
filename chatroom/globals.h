@@ -15,7 +15,7 @@ extern std::map<int, Room> rooms;               // room_id -> Room
 extern std::map<std::string, int> roomNameToId; // 房间名 -> room_id
 extern std::unordered_map<std::string,int> name_to_uid;//
 extern std::unordered_map<int, int> uid_to_fd;  // uid -> fd
-extern std::unordered_map<int, Client> pending_clients; // 未认证连接: fd -> Client
+extern std::unordered_map<int, std::string> pending_buffers; // 未认证连接: 只分配fd和字符串，不给他们分配客户端
 extern std::unordered_map<int, int> uid_to_fd;
 extern std::unordered_map<int, int> fd_to_uid;
 extern int nextRoomId;
