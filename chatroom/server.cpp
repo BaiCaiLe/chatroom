@@ -70,6 +70,7 @@ int main() {
         // ====== 添加未认证连接（pending） ======
         for (auto &pair : pending_clients) {
             int fd = pair.first;
+            printf("添加未认证链接，fd=%d\n",fd);
             FD_SET(fd, &read_fds);
             if (fd > max_fd) max_fd = fd;
         }
@@ -77,6 +78,7 @@ int main() {
         // ====== 添加已认证连接（从 uid_to_fd 取） ======
         for (auto &pair : uid_to_fd) {
             int fd = pair.second;
+            printf("添加已认证链接，fd=%d\n",fd);
             FD_SET(fd, &read_fds);
             if (fd > max_fd) max_fd = fd;
         }
@@ -90,6 +92,7 @@ int main() {
 
         // ====== 处理新连接 ======
         if (FD_ISSET(serverfd, &read_fds)) {
+            printf("处理新的连接--if (FD_ISSET(serverfd, &read_fds)) \n");
             int client_fd = accept(serverfd, (struct sockaddr*)&client_addr, &client_len);
             if (client_fd < 0) {
                 perror("accept");
@@ -111,11 +114,13 @@ int main() {
 
         // ====== 处理未认证连接（认证） ======
         for (auto it = pending_clients.begin(); it != pending_clients.end(); ) {
+            printf("处理未认证连接--for (auto it = pending_clients.begin(); it != pending_clients.end(); ) \n");
             int fd = it->first;
             if (!FD_ISSET(fd, &read_fds)) {
                 ++it;
                 continue;
             }
+            printf("处理未认证的连接（认证）fd = %d\n", fd);
 
             char buffer[BUFFER_SIZE];
             int bytes = recv(fd, buffer, sizeof(buffer)-1, 0);
@@ -133,6 +138,8 @@ int main() {
             size_t pos;
             while ((pos = it->second.recv_buffer.find('\n')) != std::string::npos) {
                 std::string line = it->second.recv_buffer.substr(0, pos);
+                printf("处理未认证连接--while ((pos = it->second.recv_buffer.find('\n')) != std::string::npos) \n");
+                printf("line = %s\n", line.c_str());
                 it->second.recv_buffer.erase(0, pos + 1);
 
                 try {
@@ -151,6 +158,7 @@ int main() {
 
                     if (!is_valid_username(username) || !is_valid_password(password)) {
                         send(fd, "ERR 用户名或密码格式不合法\n", 25, 0);
+                        printf("ERR 用户名或密码格式不合法\n");
                         close(fd);
                         it = pending_clients.erase(it);
                         erased = true;
@@ -165,7 +173,7 @@ int main() {
                         erased = true;
                         break;
                     }
-
+                    printf("name_it->second = %d\n",name_it->second);
                     int uid = name_it->second;
                     auto client_it = clients.find(uid);
                     if (client_it == clients.end()) {
@@ -192,7 +200,7 @@ int main() {
                         close(old_fd_it->second);
                         fd_to_uid.erase(old_fd_it->second);
                     }
-
+                    printf("转移会话--if (old_fd_it != uid_to_fd.end() && old_fd_it->second != fd) \n");
                     // 更新在线表
                     uid_to_fd[uid] = fd;
                     fd_to_uid[fd] = uid;
@@ -210,14 +218,17 @@ int main() {
                     rooms[room_id].members_uid.insert(uid);
 
                     // 广播上线
+                    printf("广播上线\n");
                     std::string join_msg = ">>> " + user.name + " 回到了房间 <<<\n";
                     broadcast_to_room(room_id, join_msg, uid);
 
                     // 回复当前用户
+                    printf("回复当前用户\n");
                     std::string msg = "欢迎回到 " + rooms[room_id].name + "\n";
                     send(fd, msg.c_str(), msg.size(), 0);
 
                     // 从 pending 移除
+                    printf("从 pending 移除\n");
                     it = pending_clients.erase(it);
                     erased = true;
                     printf("用户 %s (UID=%d) 登录，fd=%d\n", user.name.c_str(), uid, fd);
@@ -240,6 +251,7 @@ int main() {
         for (auto it = uid_to_fd.begin(); it != uid_to_fd.end(); ) {
             int uid = it->first;
             int fd = it->second;
+            printf("处理已认证连接,uid = %d, fd = %d\n",uid,fd);
             if (!FD_ISSET(fd, &read_fds)) {
                 ++it;
                 continue;
@@ -252,7 +264,8 @@ int main() {
                 fd_to_uid.erase(fd);
                 it = uid_to_fd.erase(it);
                 continue;
-            }
+                }
+                printf("找到客户端\n");
             Client &client = client_it->second;
 
             char buffer[BUFFER_SIZE];
@@ -281,6 +294,7 @@ int main() {
             while ((pos = client.recv_buffer.find('\n')) != std::string::npos) {
                 std::string line = client.recv_buffer.substr(0, pos);
                 client.recv_buffer.erase(0, pos + 1);
+                printf("处理已经连接的客户端的信息==%s\n",line.c_str());
 
                 try {
                     json j = json::parse(line);
