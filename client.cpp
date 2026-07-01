@@ -11,7 +11,7 @@
 #include "json.hpp"
 using json = nlohmann::json;
 #define SERVER_IP "127.0.0.1"
-
+std::atomic<bool> g_running(true);  // 线程退出标志
 void handle_error(int val, const char *msg) {
     if (val < 0) {
         perror(msg);
@@ -42,6 +42,22 @@ void *recv_thread(void *arg) {
     }
     return NULL;
 }
+//心跳线程函数，每隔一段时间，主动向服务器发送消息，用来更新时间戳，防止服务器断开连接
+void *heartbeat_thread(void *arg) {
+    int sockfd = (int)(long)arg;
+    while (g_running) {
+        sleep(20);  // 每20秒发一次心跳
+        if (!g_running) break;
+        json ping;
+        ping["type"] = "ping";
+        std::string msg = ping.dump() + "\n";
+        if (send(sockfd, msg.c_str(), msg.size(), 0) < 0) {
+            // 发送失败，可能连接已断，退出线程
+            break;
+        }
+    }
+    return NULL;
+} 
 
 bool isLegalUsername(const std::string &username) {
     if (username.empty() || username.length() > 8) return false;
@@ -164,12 +180,17 @@ int main() {
     pthread_create(&tid, NULL, recv_thread, (void*)(long)clientfd);
     pthread_detach(tid);
     printf("欢迎来到聊天室\n");
+
+    // 启动心跳线程
+    pthread_t heartbeat_tid;
+    pthread_create(&heartbeat_tid, NULL, heartbeat_thread, (void*)(long)clientfd);
+    pthread_detach(heartbeat_tid);
     //千万不能删掉↓
     /*谁动屎山↑谁死→*///send(clientfd, "1\n", 2, 0);//祖传屎山←
     //神秘屎山代码承重墙↑
     // 主线程负责发送消息
     std::string line;
-    while (1) {
+    while (g_running) {
         std::getline(std::cin, line);
         if (line == "exit") {
             // 发送 exit 作为聊天消息（服务器识别 message=="exit" 断开）
@@ -246,13 +267,21 @@ int main() {
                 args["topic"] = args_str;
             }else if(type=="setadmin"||type=="unsetadmin"){
                 args["user"] = args_str;
+            }else if(type=="exit"){//此处把exit也升级为命令
+                json exit_cmd;
+                exit_cmd["type"] = "exit";
+                exit_cmd["args"] = json::object();
+                std::string msg = exit_cmd.dump() + "\n";
+                send(clientfd, msg.c_str(), msg.size(), 0);
+                g_running = false;
+                break;
             }
             else {
                 std::cout << "未知命令: " << type << std::endl;
+                std::cout<<"若想获得帮助请使用/help"<<std::endl;
                 continue;
             }
             j["args"] = args;
-
             std::string msg = j.dump() + "\n";
             if (send(clientfd, msg.c_str(), msg.size(), 0) < 0) {
                 perror("send");
@@ -270,11 +299,24 @@ int main() {
             }
         }
     }
-
+    usleep(500000);
     shutdown(clientfd, SHUT_RDWR);
     close(clientfd);
     return 0;
 }
 void show_cmd(){
-
+    std::cout<<"可用命令："<<std::endl;
+    std::cout<<"/list - 查看所有房间"<<std::endl;
+    std::cout<<"/join 房间名 [密码] - 加入房间"<<std::endl;
+    std::cout<<"/create 房间名 - 创建房间"<<std::endl;
+    std::cout<<"/leave - 离开当前房间"<<std::endl;
+    std::cout<<"/prv 用户名 消息 - 私聊"<<std::endl;
+    std::cout<<"/psw 新房间密码 - 修改房间密码（房主或管理员可用）"<<std::endl;
+    std::cout<<"/lock on/off - 锁定/解锁房间（仅房主可用）"<<std::endl;
+    std::cout<<"/topic 新主题 - 修改房间主题（仅房主可用）"<<std::endl;
+    std::cout<<"/info - 查看当前房间信息"<<std::endl;
+    std::cout<<"/setadmin 用户名 - 设置管理员（仅房主可用）"<<std::endl;
+    std::cout<<"/unsetadmin 用户名 - 取消管理员（仅房主可用）"<<std::endl;
+    std::cout<<"/kick 用户名 - 踢出用户（仅房主或管理员可用）"<<std::endl;
+    std::cout<<"/exit - 退出聊天室，关闭客户端"<<std::endl;
 }

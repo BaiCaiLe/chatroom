@@ -2,16 +2,10 @@
     "next_uid": 3,
     "users": [
         {
-            "current_room_id": 0,
-            "name": "lele",
-            "password": "222222",
-            "uid": 4
-        },
-        {
-            "current_room_id": 0,
-            "name": "le",
-            "password": "111111",
-            "uid": 3
+            "current_room_id": 2,
+            "name": "alice",
+            "password": "123456",
+            "uid": 1
         },
         {
             "current_room_id": 0,
@@ -21,9 +15,15 @@
         },
         {
             "current_room_id": 0,
-            "name": "alice",
-            "password": "123456",
-            "uid": 1
+            "name": "le",
+            "password": "111111",
+            "uid": 3
+        },
+        {
+            "current_room_id": 0,
+            "name": "lele",
+            "password": "222222",
+            "uid": 4
         }
     ]
 }

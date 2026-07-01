@@ -14,23 +14,16 @@
 #include <pthread.h>
 #include <set>
 #include <cctype>
-
+#include <ctime>
 #define BUFFER_SIZE 1024
 #define MAX_CLIENTS 100
-
-// 客户端状态
-enum ClientState {
-    WAITING_FOR_USERNAME,
-    CONNECTED,
-    OFFLINE
+enum SessionPhase{
+    PHASE_AUTH,//未登录，等待确认
+    PHASE_ACTIVE//已经登录
 };
-
-// 客户端结构体
+// 客户端结构体，只保留永久化数据
 struct Client {
-    //int fd;
     std::string name;
-    ClientState state;
-    std::string recv_buffer;   // 粘包缓冲区
     int current_room_id = -1;     // 当前所在房间
     int uid;//用户id,作为唯一标识符
     std::string password;//用户密码
@@ -48,6 +41,14 @@ struct Room {
     std::set<int> admins_uid;//管理员的uid集合
     bool locked = false;//是否锁定
     std::string password;//房间密码
+};
+// 连接
+struct Connection{
+    int fd;
+    int uid;
+    std::string recv_buffer;
+    SessionPhase phase=PHASE_AUTH;
+    time_t last_ping;
 };
 // 加入房间的结果状态
 enum class JoinRoomResult {

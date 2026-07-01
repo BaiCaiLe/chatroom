@@ -4,13 +4,14 @@
 using json = nlohmann::json;
 
 std::unordered_map<int,Client> clients;//uid -> Client
-std::unordered_map<int, std::string> pending_buffers;//处理待认证的客户端，只分配fd和字符串，不给他们分配客户端，因为没必要
 std::unordered_map<std::string,int> name_to_uid;//用户名->uid
 std::set<std::string> usernames;//用户名
 std::map<int, Room> rooms;
 std::map<std::string, int> roomNameToId;
 std::unordered_map<int, int> uid_to_fd;//uid -> fd
 std::unordered_map<int,int> fd_to_uid;//fd -> uid
+std::unordered_map<int, Connection> connections; // fd -> Connection
+
 int nextRoomId = 1;
 const int defaultRoomId = 0;
 int client_uid = 0;
@@ -68,9 +69,6 @@ void load_users() {
             c.name = user_json["name"];
             c.password = user_json.value("password", "");
             c.current_room_id = user_json.value("current_room_id", 0);
-            c.state = WAITING_FOR_USERNAME;
-            c.recv_buffer.clear();
-
             clients[c.uid] = c;
             name_to_uid[c.name] = c.uid;
             usernames.insert(c.name);   // 新增：加入用户名集合

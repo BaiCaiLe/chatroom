@@ -1,14 +1,11 @@
 {
-    "next_room_id": 4,
+    "next_room_id": 3,
     "rooms": [
         {
             "admins_uid": [],
             "id": 0,
             "locked": false,
-            "members_uid": [
-                1,
-                2
-            ],
+            "members_uid": [],
             "name": "大厅",
             "owner": "",
             "owner_uid": -1,
@@ -17,15 +14,12 @@
         },
         {
             "admins_uid": [],
-            "id": 3,
-            "locked": false,
-            "members_uid": [
-                3,
-                4
-            ],
+            "id": 2,
+            "locked": true,
+            "members_uid": [],
             "name": "home",
-            "owner": "le",
-            "owner_uid": 3,
+            "owner": "alice",
+            "owner_uid": 1,
             "password": "",
             "topic": ""
         }

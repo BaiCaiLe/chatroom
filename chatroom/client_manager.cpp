@@ -5,34 +5,42 @@
 #include <cstring>
 
 int add_client(int fd) {
-    if (pending_buffers.find(fd) != pending_buffers.end()) return -1; // 已存在
-    pending_buffers[fd] = "";
-    printf("add_client，fd = %d\n", fd);
+    // 检查是否已存在
+    if (connections.find(fd) != connections.end()) return -1;
+    
+    // 插入新连接（未认证状态）
+    Connection conn;
+    conn.fd = fd;
+    conn.uid = -1;
+    conn.recv_buffer.clear();
+    conn.phase = PHASE_AUTH;
+    conn.last_ping = time(NULL);   // ⭐ 记录接入时间
+    
+    connections[fd] = conn;
+    printf("add_client，fd = %d（待认证）\n", fd);
     return fd;
 }
 
 // client_manager.cpp
 void remove_client(int uid) {
-    auto it = clients.find(uid);
-    if (it == clients.end()) return;
+    // 1. 通过 O(1) 表找到 fd
+    auto fd_it = uid_to_fd.find(uid);
+    if (fd_it == uid_to_fd.end()) return;
+    int fd = fd_it->second;
 
-    // 1. 从所有房间的成员列表中移除
+    // 2. 从所有房间移除成员（业务逻辑，完全不动）
     for (auto &room_pair : rooms) {
         room_pair.second.members_uid.erase(uid);
     }
 
-    // 2. 从在线映射表中删除，并关闭 socket
-    auto fd_it = uid_to_fd.find(uid);
-    if (fd_it != uid_to_fd.end()) {
-        int fd = fd_it->second;
-        close(fd);
-        uid_to_fd.erase(fd_it);
-        fd_to_uid.erase(fd);   // 新增：清理反向映射
-    }
+    // 3. 清理网络层三张表（⭐ 新增 g_connections 的删除）
+    connections.erase(fd);      // 从连接池移除
+    uid_to_fd.erase(uid);         // O(1) 表移除
+    fd_to_uid.erase(fd);          // O(1) 表移除
 
-    // 3. 重置持久化状态（不涉及 fd）
-    it->second.state = WAITING_FOR_USERNAME;
-    it->second.recv_buffer.clear();
+    // 4. 关闭 socket
+    close(fd);
+
 }
 
 
