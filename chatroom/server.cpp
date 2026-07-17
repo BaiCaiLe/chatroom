@@ -91,11 +91,11 @@ int main() {
     }
 
     fd_set read_fds;
+    printf("加载用户之后的nextuid是%d\n", next_uid);
     while (1) {
         FD_ZERO(&read_fds);
         FD_SET(serverfd, &read_fds);
         int max_fd = serverfd;
-
         // 收集所有要监听的 fd（连接池）
         std::vector<int> watch_fds;
         for (auto &pair : connections) {

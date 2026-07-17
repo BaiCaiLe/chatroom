@@ -275,8 +275,10 @@ int main() {
                 send(clientfd, msg.c_str(), msg.size(), 0);
                 g_running = false;
                 break;
-            }
-            else {
+            }else if(type=="cgpsw"){
+                args["new_password"] = args_str;
+
+            }else {
                 std::cout << "未知命令: " << type << std::endl;
                 std::cout<<"若想获得帮助请使用/help"<<std::endl;
                 continue;
@@ -318,5 +320,7 @@ void show_cmd(){
     std::cout<<"/setadmin 用户名 - 设置管理员（仅房主可用）"<<std::endl;
     std::cout<<"/unsetadmin 用户名 - 取消管理员（仅房主可用）"<<std::endl;
     std::cout<<"/kick 用户名 - 踢出用户（仅房主或管理员可用）"<<std::endl;
+    std::cout<<"/cgpsw 新密码 - 修改个人密码"<<std::endl;
     std::cout<<"/exit - 退出聊天室，关闭客户端"<<std::endl;
+
 }

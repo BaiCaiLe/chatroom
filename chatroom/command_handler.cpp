@@ -290,6 +290,24 @@ static int cmd_exit(int idx,const json&args){
     remove_client(idx);
     return -1;
 }
+static int cmd_cgpsw(int idx,const json&args){
+    auto it_fd = uid_to_fd.find(idx);
+    if(it_fd==uid_to_fd.end()) return 0;
+    int fd=it_fd->second;
+    if(!args.contains("new_password")){
+        send_to_client(fd,"ERR 参数错误\n");
+        return 0;
+    }
+    std::string new_password=args["new_password"];
+    if(!is_valid_password(new_password)){
+        send_to_client(fd,"ERR 密码格式不合法\n");
+        return 0;
+    }
+    clients[idx].password=new_password;
+    send_to_client(fd,">>> 已修改密码 <<<\n");
+    save_users();
+    return 0;
+}
 void init_commands() {
     cmd_map["join"]   = cmd_join;
     cmd_map["kick"]   = cmd_kick;
@@ -306,6 +324,7 @@ void init_commands() {
     cmd_map["unsetadmin"]   =cmd_unsetadmin;
     cmd_map["exit"]   = cmd_exit;
     cmd_map["help"]   = cmd_else; // help 显示命令列表
+    cmd_map["cgpsw"] = cmd_cgpsw; // 修改密码 
     cmd_map["ping"]  = [](int idx, const json& args) { return 0; }; // ping 不做任何处理
 }
 
@@ -326,20 +345,46 @@ int handle_packet(int fd, const json& j) {
 
             if (!is_valid_username(username) || !is_valid_password(password)) {
                 send(fd, "ERR 格式不合法\n", 20, 0);
-                return 0;
+                return -1;
             }
 
             auto name_it = name_to_uid.find(username);
             if (name_it == name_to_uid.end()) {
-                send(fd, "ERR 用户名不存在\n", 20, 0);
+                printf("在准备认证新用户的uid是%d\n", next_uid);
+                //新用户自身数据，未来升级为数据库
+                Client new_client;
+                new_client.name = username;
+                new_client.password = password;
+                new_client.uid = next_uid;
+                conn.uid = next_uid;
+
+                //用于查找，未来升级为redis数据库
+                clients[next_uid] = new_client;
+                //网络层映射表
+                name_to_uid[username] = next_uid;
+                usernames.insert(username);
+                uid_to_fd[next_uid] = fd;
+                fd_to_uid[fd] = next_uid;
+                next_uid++;
+                conn.phase = PHASE_ACTIVE;
+                conn.last_ping = time(NULL);
+                std::string welcome = ">>> 欢迎 " + username + " 加入聊天室 <<<\n";
+                send(fd, welcome.c_str(), welcome.size(), 0);
+                printf("新用户 %s (UID=%d) 登录成功\n", username.c_str(), next_uid - 1);
+                new_client.current_room_id = defaultRoomId;
+                rooms[defaultRoomId].members_uid.insert(next_uid - 1);
+                std::string join_msg = ">>> " + username + " 加入了房间 <<<\n";
+                printf("用户的id是%d\n", new_client.uid);
+                broadcast_to_room(defaultRoomId, join_msg, next_uid - 1);
+                save_users();
                 return 0;
             }
-
-            int uid = name_it->second;
+            
+            int uid = name_it==name_to_uid.end()?next_uid:name_it->second;
             auto client_it = clients.find(uid);
-            if (client_it == clients.end() || client_it->second.password != password) {
+            if (client_it->second.password != password) {
                 send(fd, "ERR 密码错误\n", 20, 0);
-                return 0;
+                return -1;
             }
 
             // 认证成功 
@@ -380,7 +425,7 @@ int handle_packet(int fd, const json& j) {
             return 0;
         } else {
             send(fd, "ERR 请先登录\n", 20, 0);
-            return 0;
+            return -1;
         }
     }
 

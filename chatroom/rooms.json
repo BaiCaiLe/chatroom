@@ -5,7 +5,10 @@
             "admins_uid": [],
             "id": 0,
             "locked": false,
-            "members_uid": [],
+            "members_uid": [
+                6,
+                8
+            ],
             "name": "大厅",
             "owner": "",
             "owner_uid": -1,

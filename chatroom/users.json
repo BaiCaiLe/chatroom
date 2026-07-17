@@ -1,5 +1,5 @@
 {
-    "next_uid": 3,
+    "next_uid": 4,
     "users": [
         {
             "current_room_id": 2,
@@ -9,21 +9,15 @@
         },
         {
             "current_room_id": 0,
-            "name": "bob",
-            "password": "654321",
+            "name": "le",
+            "password": "000000",
             "uid": 2
         },
         {
-            "current_room_id": 0,
-            "name": "le",
-            "password": "111111",
-            "uid": 3
-        },
-        {
-            "current_room_id": 0,
+            "current_room_id": -1,
             "name": "lele",
             "password": "222222",
-            "uid": 4
+            "uid": 3
         }
     ]
 }
