@@ -21,29 +21,6 @@ int add_client(int fd) {
     return fd;
 }
 
-// client_manager.cpp
-void remove_client(int uid) {
-    // 1. 通过 O(1) 表找到 fd
-    auto fd_it = uid_to_fd.find(uid);
-    if (fd_it == uid_to_fd.end()) return;
-    int fd = fd_it->second;
-
-    // 2. 从所有房间移除成员（业务逻辑，完全不动）
-    for (auto &room_pair : rooms) {
-        room_pair.second.members_uid.erase(uid);
-    }
-
-    // 3. 清理网络层三张表（⭐ 新增 g_connections 的删除）
-    connections.erase(fd);      // 从连接池移除
-    uid_to_fd.erase(uid);         // O(1) 表移除
-    fd_to_uid.erase(fd);          // O(1) 表移除
-
-    // 4. 关闭 socket
-    close(fd);
-
-}
-
-
 void send_to_client(int fd, const std::string& msg) {
     send(fd, msg.c_str(), msg.size(), 0);
 }

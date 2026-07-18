@@ -2,6 +2,7 @@
 #include "globals.h"
 #include "client_manager.h"
 #include "room_manager.h"
+#include "server.h"
 #include <cstdio>
 #include <string>
 extern std::unordered_map<int,Client> clients;
@@ -287,7 +288,7 @@ static int cmd_exit(int idx,const json&args){
     if(it_fd==uid_to_fd.end()) return -1;
     int fd=it_fd->second;
     send_to_client(fd, ">>> 已退出聊天室 <<<\n");
-    remove_client(idx);
+    cleanup_connection(fd);
     return -1;
 }
 static int cmd_cgpsw(int idx,const json&args){
@@ -390,12 +391,11 @@ int handle_packet(int fd, const json& j) {
             }
 
             // 认证成功 
-            // 顶号处理：如果该 uid 已有连接，关闭旧的
+           // 顶号处理：如果该 uid 已有连接，关闭旧的
             auto old_fd_it = uid_to_fd.find(uid);
             if (old_fd_it != uid_to_fd.end() && old_fd_it->second != fd) {
-                remove_client(uid);   // 业务层 API，清理旧连接
-                // 注意：remove_client 会删除 connections 中的旧 fd，
-                // 但当前新 fd 的 connection 还在，不受影响。
+                int old_fd = old_fd_it->second;
+                cleanup_connection(old_fd);   // 替换为 cleanup_connection，它会从 epoll 删除并清理业务
             }
             // 更新映射表
             uid_to_fd[uid] = fd;

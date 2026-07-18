@@ -1,21 +1,10 @@
-// server.cpp
-#include "common.h"
-#include "globals.h"
-#include "client_manager.h"
-#include "room_manager.h"
-#include "command_handler.h"
-#include <sys/select.h>
-#include <arpa/inet.h>
-#include "json.hpp"
-#include <iostream>
-#include <signal.h>
-#include <fcntl.h>
-#include <vector>
-#include <ctime>
-#include <unistd.h>
-#include <errno.h>
-
+// server.cpp (epoll 完整版)
+#include "server.h"
 using json = nlohmann::json;
+
+#define MAX_EVENTS 1024
+
+int epoll_fd;  // ★ 全局 epoll 描述符
 
 void handle_error(int val, const char *msg) {
     if (val < 0) {
@@ -33,19 +22,17 @@ void signal_handler(int sig) {
     }
 }
 
-static void set_nonblocking(int fd) {
+void set_nonblocking(int fd) {
     int flags = fcntl(fd, F_GETFL, 0);
     if (flags >= 0) {
         fcntl(fd, F_SETFL, flags | O_NONBLOCK);
     }
 }
 
-// 清理一个连接（统一入口）
-static void cleanup_connection(int fd) {
+void cleanup_connection(int fd) {
     auto it = connections.find(fd);
     if (it == connections.end()) return;
     int uid = it->second.uid;
-    // 如果已认证，移除映射和房间成员
     if (uid != -1) {
         uid_to_fd.erase(uid);
         fd_to_uid.erase(fd);
@@ -54,6 +41,7 @@ static void cleanup_connection(int fd) {
         }
     }
     connections.erase(fd);
+    epoll_ctl(epoll_fd, EPOLL_CTL_DEL, fd, NULL);  // ★ 从 epoll 移除
     close(fd);
     printf("连接 fd=%d 已清理\n", fd);
 }
@@ -82,7 +70,17 @@ int main() {
 
     printf("聊天室服务器启动，端口 8009，等待连接...\n");
 
-    init_commands(); // 初始化命令映射（/list, /join 等）
+    // 1. 创建 epoll 实例
+    epoll_fd = epoll_create(1);
+    handle_error(epoll_fd, "epoll_create");
+
+    // 2. 将监听 socket 加入 epoll
+    struct epoll_event ev;
+    ev.events = EPOLLIN;       // 水平触发（默认）
+    ev.data.fd = serverfd;
+    handle_error(epoll_ctl(epoll_fd, EPOLL_CTL_ADD, serverfd, &ev), "epoll_ctl ADD server");
+
+    init_commands();
     load_users();
     load_rooms();
     if (rooms.empty()) {
@@ -90,80 +88,78 @@ int main() {
         save_rooms();
     }
 
-    fd_set read_fds;
+    struct epoll_event events[MAX_EVENTS];
     printf("加载用户之后的nextuid是%d\n", next_uid);
-    while (1) {
-        FD_ZERO(&read_fds);
-        FD_SET(serverfd, &read_fds);
-        int max_fd = serverfd;
-        // 收集所有要监听的 fd（连接池）
-        std::vector<int> watch_fds;
-        for (auto &pair : connections) {
-            int fd = pair.first;
-            FD_SET(fd, &read_fds);
-            if (fd > max_fd) max_fd = fd;
-            watch_fds.push_back(fd);
-        }
 
-        // select 超时 1 秒，用于心跳检查
-        struct timeval tv = {1, 0};
-        int activity = select(max_fd + 1, &read_fds, NULL, NULL, &tv);
-        if (activity < 0) {
+    while (1) {
+        // 3. 等待事件（超时1秒）
+        int nfds = epoll_wait(epoll_fd, events, MAX_EVENTS, 1000);
+        if (nfds < 0) {
             if (errno == EINTR) continue;
-            perror("select");
+            perror("epoll_wait");
             break;
         }
 
-        // 心跳超时检查
+        // ----- 心跳超时检查（使用 cleanup_connection 统一清理）-----
         time_t now = time(NULL);
         for (auto it = connections.begin(); it != connections.end(); ) {
             Connection &conn = it->second;
             if (conn.uid != -1 && (now - conn.last_ping) > 30) {
                 printf("UID=%d 心跳超时，断开连接\n", conn.uid);
                 send(it->first, "心跳超时，连接断开\n", 20, 0);
-                close(it->first);
-                // 清理映射和房间
-                uid_to_fd.erase(conn.uid);
-                fd_to_uid.erase(it->first);
-                for (auto &room_pair : rooms) {
-                    room_pair.second.members_uid.erase(conn.uid);
-                }
-                it = connections.erase(it);
+                int fd = it->first;
+                ++it;                     // 先移动迭代器，避免失效
+                cleanup_connection(fd);   // 内部会 erase 并 epoll_ctl DEL
             } else {
                 ++it;
             }
         }
 
-        // 处理新连接 
-        if (FD_ISSET(serverfd, &read_fds)) {
-            int client_fd = accept(serverfd, (struct sockaddr*)&client_addr, &client_len);
-            if (client_fd < 0) {
-                perror("accept");
+        // ----- 处理就绪事件 -----
+        for (int i = 0; i < nfds; ++i) {
+            int fd = events[i].data.fd;
+
+            // 处理新连接
+            if (fd == serverfd) {
+                int client_fd = accept(serverfd, (struct sockaddr*)&client_addr, &client_len);
+                if (client_fd < 0) {
+                    perror("accept");
+                    continue;
+                }
+                if (connections.size() >= MAX_CLIENTS) {
+                    std::string msg = "聊天室已满，请稍后再试。\n";
+                    send(client_fd, msg.c_str(), msg.size(), 0);
+                    close(client_fd);
+                    continue;
+                }
+                set_nonblocking(client_fd);
+                add_client(client_fd);
+
+                // 将新客户端 fd 加入 epoll
+                ev.events = EPOLLIN;
+                ev.data.fd = client_fd;
+                if (epoll_ctl(epoll_fd, EPOLL_CTL_ADD, client_fd, &ev) < 0) {
+                    perror("epoll_ctl ADD client");
+                    cleanup_connection(client_fd);
+                } else {
+                    printf("新客户端 fd=%d 接入\n", client_fd);
+                }
                 continue;
             }
-            if (connections.size() >= MAX_CLIENTS) {
-                std::string msg = "聊天室已满，请稍后再试。\n";
-                send(client_fd, msg.c_str(), msg.size(), 0);
-                close(client_fd);
-                continue;
-            }
-            set_nonblocking(client_fd);
-            add_client(client_fd); // 插入 connections（未认证）
-            printf("新客户端 fd=%d 接入\n", client_fd);
-        }
 
-        // 处理已有连接的数据
-        for (int fd : watch_fds) {
-            if (!FD_ISSET(fd, &read_fds)) continue;
-
+            // 处理已有连接的数据
             auto it = connections.find(fd);
-            if (it == connections.end()) continue;
+            if (it == connections.end()) {
+                // 不在连接池中，从 epoll 移除并关闭
+                epoll_ctl(epoll_fd, EPOLL_CTL_DEL, fd, NULL);
+                close(fd);
+                continue;
+            }
             Connection &conn = it->second;
 
             char buffer[BUFFER_SIZE];
             int bytes = recv(fd, buffer, sizeof(buffer)-1, 0);
             if (bytes <= 0) {
-                // 对端断开或出错
                 printf("fd=%d 断开连接\n", fd);
                 cleanup_connection(fd);
                 continue;
@@ -171,10 +167,9 @@ int main() {
 
             buffer[bytes] = '\0';
             conn.recv_buffer.append(buffer, bytes);
-            // 收到数据更新时间戳
             conn.last_ping = time(NULL);
 
-            // 处理粘包（可能有多行）
+            // 处理粘包
             size_t pos;
             bool conn_closed = false;
             while (!conn_closed && (pos = conn.recv_buffer.find('\n')) != std::string::npos) {
@@ -183,10 +178,8 @@ int main() {
 
                 try {
                     json j = json::parse(line);
-                    // 所有业务逻辑（包括chat）都转发给 handle_packet，此次解耦的核心
                     int ret = handle_packet(fd, j);
                     if (ret == -1) {
-                        // 业务层要求关闭连接（如 exit 命令）
                         printf("业务层要求关闭 fd=%d\n", fd);
                         cleanup_connection(fd);
                         conn_closed = true;
@@ -203,5 +196,6 @@ int main() {
     save_users();
     save_rooms();
     close(serverfd);
+    close(epoll_fd);
     return 0;
 }

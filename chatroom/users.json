@@ -1,17 +1,47 @@
 {
-    "next_uid": 9,
+    "next_uid": 11,
     "users": [
         {
             "current_room_id": 0,
-            "name": "lyc",
-            "password": "887523",
-            "uid": 8
+            "name": "lhm",
+            "password": "123145",
+            "uid": 10
+        },
+        {
+            "current_room_id": 3,
+            "name": "bob",
+            "password": "123456",
+            "uid": 9
         },
         {
             "current_room_id": -1,
-            "name": "lsl",
-            "password": "cmksil",
-            "uid": 6
+            "name": "zsm",
+            "password": "9990823",
+            "uid": 7
+        },
+        {
+            "current_room_id": -1,
+            "name": "lishile",
+            "password": "333333",
+            "uid": 5
+        },
+        {
+            "current_room_id": 0,
+            "name": "alice",
+            "password": "123456",
+            "uid": 1
+        },
+        {
+            "current_room_id": 0,
+            "name": "le",
+            "password": "000000",
+            "uid": 2
+        },
+        {
+            "current_room_id": -1,
+            "name": "lele",
+            "password": "222222",
+            "uid": 3
         },
         {
             "current_room_id": -1,
@@ -21,33 +51,15 @@
         },
         {
             "current_room_id": -1,
-            "name": "lele",
-            "password": "222222",
-            "uid": 3
+            "name": "lsl",
+            "password": "cmksil",
+            "uid": 6
         },
         {
             "current_room_id": 0,
-            "name": "le",
-            "password": "000000",
-            "uid": 2
-        },
-        {
-            "current_room_id": 0,
-            "name": "alice",
-            "password": "123456",
-            "uid": 1
-        },
-        {
-            "current_room_id": -1,
-            "name": "lishile",
-            "password": "333333",
-            "uid": 5
-        },
-        {
-            "current_room_id": -1,
-            "name": "zsm",
-            "password": "9990823",
-            "uid": 7
+            "name": "lyc",
+            "password": "887523",
+            "uid": 8
         }
     ]
 }
