@@ -9,6 +9,7 @@
 #include <string>
 #include <iostream>
 #include "json.hpp"
+#include <atomic>
 using json = nlohmann::json;
 #define SERVER_IP "127.0.0.1"
 std::atomic<bool> g_running(true);  // 线程退出标志

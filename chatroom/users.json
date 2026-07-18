@@ -1,11 +1,29 @@
 {
-    "next_uid": 4,
+    "next_uid": 9,
     "users": [
         {
-            "current_room_id": 2,
-            "name": "alice",
-            "password": "123456",
-            "uid": 1
+            "current_room_id": 0,
+            "name": "lyc",
+            "password": "887523",
+            "uid": 8
+        },
+        {
+            "current_room_id": -1,
+            "name": "lsl",
+            "password": "cmksil",
+            "uid": 6
+        },
+        {
+            "current_room_id": -1,
+            "name": "1",
+            "password": "1",
+            "uid": 4
+        },
+        {
+            "current_room_id": -1,
+            "name": "lele",
+            "password": "222222",
+            "uid": 3
         },
         {
             "current_room_id": 0,
@@ -14,10 +32,22 @@
             "uid": 2
         },
         {
+            "current_room_id": 0,
+            "name": "alice",
+            "password": "123456",
+            "uid": 1
+        },
+        {
             "current_room_id": -1,
-            "name": "lele",
-            "password": "222222",
-            "uid": 3
+            "name": "lishile",
+            "password": "333333",
+            "uid": 5
+        },
+        {
+            "current_room_id": -1,
+            "name": "zsm",
+            "password": "9990823",
+            "uid": 7
         }
     ]
 }

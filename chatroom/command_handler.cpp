@@ -356,6 +356,7 @@ int handle_packet(int fd, const json& j) {
                 new_client.name = username;
                 new_client.password = password;
                 new_client.uid = next_uid;
+                new_client.current_room_id = defaultRoomId;
                 conn.uid = next_uid;
 
                 //用于查找，未来升级为redis数据库
@@ -368,13 +369,14 @@ int handle_packet(int fd, const json& j) {
                 next_uid++;
                 conn.phase = PHASE_ACTIVE;
                 conn.last_ping = time(NULL);
+                conn.fd = fd;
                 std::string welcome = ">>> 欢迎 " + username + " 加入聊天室 <<<\n";
                 send(fd, welcome.c_str(), welcome.size(), 0);
                 printf("新用户 %s (UID=%d) 登录成功\n", username.c_str(), next_uid - 1);
-                new_client.current_room_id = defaultRoomId;
                 rooms[defaultRoomId].members_uid.insert(next_uid - 1);
                 std::string join_msg = ">>> " + username + " 加入了房间 <<<\n";
                 printf("用户的id是%d\n", new_client.uid);
+                printf("用户的现在房间是%d\n", new_client.current_room_id);
                 broadcast_to_room(defaultRoomId, join_msg, next_uid - 1);
                 save_users();
                 return 0;
