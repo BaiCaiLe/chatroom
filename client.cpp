@@ -63,16 +63,16 @@ void *heartbeat_thread(void *arg) {
 } 
 
 bool isLegalUsername(const std::string &username) {
-    if (username.empty() || username.length() > 8) return false;
+    if (username.empty() || username.length() < 3 || username.length() > 10) return false;
     for (char c : username) {
-        if (!isalnum(c) && c != '_') return false;
+        if (!isalnum(c)) return false;
     }
     return true;
 }
 bool is_valid_password(const std::string& password) {
-    if (password.empty() || password.size() > 20) return false;
+    if (password.empty() || password.size() < 6 || password.size() > 10) return false;
     for (char c : password) {
-        if (!isalnum(c) && c != '_') return false;
+        if (!isalnum(c)) return false;
     }
     return true;
 }
@@ -144,16 +144,16 @@ int main() {
     while (sock < 0) {
         printf("请输入用户名（数字/字母/下划线，不超过8个字符）: ");
         std::getline(std::cin, username);
-        while (username.empty() || username.length() > 8) {
-            printf("长度不合法，请重新输入: ");
+        while (username.length() < 3 || username.length() > 10) {
+            printf("用户名长度需在 3~10 个字符之间，请重新输入: ");
             std::getline(std::cin, username);
         }
         bool ok = true;
         for (char c : username) {
-            if (!isalnum(c) && c != '_') { ok = false; break; }
+            if (!isalnum(c)) { ok = false; break; }
         }
         if (!ok) {
-            printf("用户名只能包含字母、数字、下划线\n");
+            printf("用户名只能包含字母和数字\n");
             continue;
         }
         printf("请输入密码:");
@@ -161,7 +161,7 @@ int main() {
         std::getline(std::cin, password);
         // 先校验密码合法性
         while (!is_valid_password(password)) {
-            printf("密码不合法，只能含有字母、数字、下划线，请重新输入: ");
+            printf("密码长度需在 6~10 个字符之间，只能包含字母和数字，请重新输入: ");
             std::getline(std::cin, password);
         }
 

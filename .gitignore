@@ -11,3 +11,11 @@ cmake-build-release/
 *.swp
 *.tmp
 *~
+
+# 忽略第三方依赖（nlohmann/json，详见 README）
+json.hpp
+server/json.hpp
+
+# 忽略编译产物
+chat_server
+client

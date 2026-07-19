@@ -1,0 +1,22 @@
+# 自动设置语言统计（让 GitHub 正确识别为 C++ 项目）
+
+# C++ 源文件识别为 C++
+*.cpp linguist-language=C++
+*.cc linguist-language=C++
+*.cxx linguist-language=C++
+*.hpp linguist-language=C++
+*.hxx linguist-language=C++
+
+# C 头文件
+*.h linguist-language=C++
+
+# JSON 配置文件不参与语言统计
+*.json linguist-documentation=false
+rooms.json linguist-generated=true
+users.json linguist-generated=true
+
+# Makefile 不参与统计
+Makefile linguist-generated=false
+
+# Markdown 文档不参与语言统计
+*.md linguist-documentation=true
