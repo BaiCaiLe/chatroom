@@ -24,10 +24,8 @@ void save_users() {
     json j;
     j["next_uid"] = next_uid;
 
-    // 遍历所有在线用户（client_map 存的是当前在线的，但如果你要存全部用户，需要另一个全局表）
-    // 这里我们暂时只存当前在线用户，因为目前没有离线用户系统。
-    // 但如果你未来要支持“注册用户永久保存”，你需要一个单独的 users 表。
-    // 现在先存在线用户。
+    // 遍历所有在线用户（clients 是因为我只会从内存找用户。未来升级为数据库和redis）
+    //遍历所有用户然后存到json
     for (const auto& pair : clients) {
         const Client& c = pair.second;
         json user_json;
@@ -45,6 +43,7 @@ void save_users() {
         std::cerr << "[错误] 无法写入 users.json" << std::endl;
     }
 }
+//由于我不会数据库，所以只能在启动的时候全都加载到内存
 void load_users() {
     std::ifstream file("users.json");
     if (!file.is_open()) {

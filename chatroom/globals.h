@@ -5,7 +5,7 @@
 #include <map>
 #include <set>
 #include <string>
-#include "json.hpp"// globals.h 末尾添加
+#include "json.hpp"
 #include <pthread.h>
 // 全局变量声明（定义在 globals.cpp）
 extern std::unordered_map<int,Client> clients;//uid -> Client

@@ -1,0 +1,13 @@
+# 忽略 IDE 配置文件夹
+.vscode/
+.idea/
+
+# 忽略编译生成的目录
+build/
+cmake-build-debug/
+cmake-build-release/
+
+# 忽略临时文件（比如 Vim 的交换文件）
+*.swp
+*.tmp
+*~

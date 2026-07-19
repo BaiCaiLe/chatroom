@@ -118,13 +118,9 @@ int connect_and_auth(const std::string &username, const std::string &password) {
         // 检查是否包含换行符
         size_t pos = response.find('\n');
         if (pos != std::string::npos) {
-            // 只保留第一行（包含换行符），其余数据留在缓冲区（但实际已全部读入，因为recv可能多读，但没关系）
             // 为了简单，我们截取到换行符，并忽略多余数据（但多余数据会在后续接收线程中处理）
             response = response.substr(0, pos + 1); // 包含换行符
             found_newline = true;
-            // 注意：如果recv读入了多于一行，多余数据会在接收线程中继续读取，但因为我们是在这里recv，而接收线程还没启动，所以多余数据还在socket缓冲区，不影响。
-            // 但是我们不希望将多余数据留在应用程序缓冲区，所以就不管了，让内核缓冲区保留。
-            // 因为我们只读了第一行，多余的仍在socket缓冲区，接收线程会读取。
             break;
         }
     }
@@ -186,10 +182,6 @@ int main() {
     pthread_t heartbeat_tid;
     pthread_create(&heartbeat_tid, NULL, heartbeat_thread, (void*)(long)clientfd);
     pthread_detach(heartbeat_tid);
-    //千万不能删掉↓
-    /*谁动屎山↑谁死→*///send(clientfd, "1\n", 2, 0);//祖传屎山←
-    //神秘屎山代码承重墙↑
-    // 主线程负责发送消息
     std::string line;
     while (g_running) {
         std::getline(std::cin, line);

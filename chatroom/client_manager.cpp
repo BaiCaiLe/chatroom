@@ -14,7 +14,7 @@ int add_client(int fd) {
     conn.uid = -1;
     conn.recv_buffer.clear();
     conn.phase = PHASE_AUTH;
-    conn.last_ping = time(NULL);   // ⭐ 记录接入时间
+    conn.last_ping = time(NULL);   //记录接入时间
     
     connections[fd] = conn;
     printf("add_client，fd = %d（待认证）\n", fd);

@@ -35,26 +35,24 @@ static int cmd_join(int idx,const json&args){
     std::string pwd=args.value("pwd","");
     //判断是否重复，不得加入重复加入房间
     if(clients[idx].current_room_id==roomNameToId[room_name]){
-        std::string msg="不能重复加入房间或房间不存在\n";
+        std::string msg="不能重复加入房间\n";
         send_to_client(fd,msg);
         return 0;
     }
     //加入房间
     JoinRoomResult join_ret=join_room(idx, room_name,pwd);
-    //离开大厅
-    //if(clients[idx].current_room_id==defaultRoomId) rooms[defaultRoomId].members.erase(clients[idx].fd);
-        
-        if (join_ret==JoinRoomResult::SUCCESS) {
-            std::string ok_msg = ">>> 已加入房间 " + room_name + " <<<\n";
-            send_to_client(fd, ok_msg);
-            std::string join_broadcast = ">>> " + clients[idx].name + " 加入了房间 <<<\n";
-            broadcast_to_room(clients[idx].current_room_id, join_broadcast, clients[idx].uid);
-        }else if(join_ret==JoinRoomResult::WRONG_PASSWORD){
-            send_to_client(fd, "密码错误,请在房间后输入空格并输入密码\n");
-        }else if(join_ret==JoinRoomResult::ROOM_LOCKED){
-            send_to_client(fd, "房间已锁定，暂时无法加入\n");
-        }else if(join_ret==JoinRoomResult::ROOM_NOT_FOUND){
-            send_to_client(fd, "房间不存在\n");
+    //根据不同的情况，返回不同的提示
+    if (join_ret==JoinRoomResult::SUCCESS) {
+        std::string ok_msg = ">>> 已加入房间 " + room_name + " <<<\n";
+        send_to_client(fd, ok_msg);
+        std::string join_broadcast = ">>> " + clients[idx].name + " 加入了房间 <<<\n";
+        broadcast_to_room(clients[idx].current_room_id, join_broadcast, clients[idx].uid);
+    }else if(join_ret==JoinRoomResult::WRONG_PASSWORD){
+        send_to_client(fd, "密码错误,请在房间后输入空格并输入密码\n");
+    }else if(join_ret==JoinRoomResult::ROOM_LOCKED){
+        send_to_client(fd, "房间已锁定，暂时无法加入\n");
+    }else if(join_ret==JoinRoomResult::ROOM_NOT_FOUND){
+        send_to_client(fd, "房间不存在\n");
     }
     return 0;
 }
@@ -379,7 +377,8 @@ int handle_packet(int fd, const json& j) {
                 printf("用户的id是%d\n", new_client.uid);
                 printf("用户的现在房间是%d\n", new_client.current_room_id);
                 broadcast_to_room(defaultRoomId, join_msg, next_uid - 1);
-                save_users();
+                //注册厚实加载到内存的，如果是数据库，应该保存到数据库和加载到redis
+                //save_users();
                 return 0;
             }
             

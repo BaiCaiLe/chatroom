@@ -15,9 +15,9 @@ JoinRoomResult join_room(int client_idx, const std::string& room_name,const std:
 
 // 离开当前房间并回到大厅
 int leave_room(int client_idx);
-
+//主动离开房间
 void leave_room_initiative(int client_idx);
-
+//被动离开房间（踢出）
 void leave_room_passive(int client_idx);
 
 // 广播消息到房间（可排除某个fd）

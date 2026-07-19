@@ -1,4 +1,3 @@
-// server.cpp (epoll 完整版)
 #include "server.h"
 using json = nlohmann::json;
 
@@ -100,7 +99,7 @@ int main() {
             break;
         }
 
-        // ----- 心跳超时检查（使用 cleanup_connection 统一清理）-----
+        // 心跳超时检查（使用 cleanup_connection 统一清理）
         time_t now = time(NULL);
         for (auto it = connections.begin(); it != connections.end(); ) {
             Connection &conn = it->second;
@@ -115,7 +114,7 @@ int main() {
             }
         }
 
-        // ----- 处理就绪事件 -----
+        // 4. 处理事件
         for (int i = 0; i < nfds; ++i) {
             int fd = events[i].data.fd;
 
