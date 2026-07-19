@@ -369,6 +369,7 @@ int handle_packet(int fd, const json& j) {
                 conn.phase = PHASE_ACTIVE;
                 conn.last_ping = time(NULL);
                 conn.fd = fd;
+                
                 std::string welcome = ">>> 欢迎 " + username + " 加入聊天室 <<<\n";
                 send(fd, welcome.c_str(), welcome.size(), 0);
                 printf("新用户 %s (UID=%d) 登录成功\n", username.c_str(), next_uid - 1);

@@ -104,7 +104,7 @@ int connect_and_auth(const std::string &username, const std::string &password) {
         return -1;
     }
 
-    // ----- 修改开始：读取完整响应行 -----
+    // 修改开始：读取完整响应行 
     std::string response;
     char buf[256];
     bool found_newline = false;
@@ -133,7 +133,7 @@ int connect_and_auth(const std::string &username, const std::string &password) {
     return -1;
 }
     // 响应成功，但可能还有后续消息（如广播），这些将由接收线程处理
-    // ----- 修改结束 -----
+    // 修改结束 
 
     return sock;
 }
