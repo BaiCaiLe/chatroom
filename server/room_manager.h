@@ -1,0 +1,43 @@
+#ifndef ROOM_MANAGER_H
+#define ROOM_MANAGER_H
+
+#include "common.h"
+#include <string>
+
+// 初始化默认大厅
+void init_default_room();
+
+// 创建房间（返回房间ID，-1表示失败）
+int create_room(const std::string& name, int owner_uid);
+
+// 加入房间（通过房间名），返回 true 成功
+JoinRoomResult join_room(int client_idx, const std::string& room_name,const std::string&password="");
+
+// 离开当前房间并回到大厅
+int leave_room(int client_idx);
+//主动离开房间
+void leave_room_initiative(int client_idx);
+//被动离开房间（踢出）
+void leave_room_passive(int client_idx);
+
+// 广播消息到房间（可排除某个fd）
+void broadcast_to_room(int room_id, const std::string& msg, int exclude_uid);
+
+// 获取房间成员列表（格式化字符串）
+std::string get_room_member_list(int room_id);
+
+// 获取所有房间列表（格式化字符串）
+std::string get_all_rooms_list();
+//判断是不是房主
+bool is_room_owner(int roomId,int client_uid);
+//判断是不是管理员
+bool is_room_admin(int roomId,int client_uid);
+
+//判断用户在不在房间里
+bool is_room_member(int roomId,int client_uid);
+// 房间持久化
+//保存房间
+void save_rooms();
+//加载房间
+void load_rooms();
+#endif

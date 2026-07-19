@@ -1,0 +1,200 @@
+#include "server.h"
+using json = nlohmann::json;
+
+#define MAX_EVENTS 1024
+
+int epoll_fd;  // ★ 全局 epoll 描述符
+
+void handle_error(int val, const char *msg) {
+    if (val < 0) {
+        perror(msg);
+        exit(EXIT_FAILURE);
+    }
+}
+
+void signal_handler(int sig) {
+    if (sig == SIGINT || sig == SIGTERM) {
+        std::cout << "\n[系统] 收到退出信号，保存状态..." << std::endl;
+        save_users();
+        save_rooms();
+        exit(0);
+    }
+}
+
+void set_nonblocking(int fd) {
+    int flags = fcntl(fd, F_GETFL, 0);
+    if (flags >= 0) {
+        fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+    }
+}
+
+void cleanup_connection(int fd) {
+    auto it = connections.find(fd);
+    if (it == connections.end()) return;
+    int uid = it->second.uid;
+    if (uid != -1) {
+        uid_to_fd.erase(uid);
+        fd_to_uid.erase(fd);
+        for (auto &room_pair : rooms) {
+            room_pair.second.members_uid.erase(uid);
+        }
+    }
+    connections.erase(fd);
+    epoll_ctl(epoll_fd, EPOLL_CTL_DEL, fd, NULL);  // ★ 从 epoll 移除
+    close(fd);
+    printf("连接 fd=%d 已清理\n", fd);
+}
+
+int main() {
+    signal(SIGINT, signal_handler);
+    signal(SIGTERM, signal_handler);
+    signal(SIGPIPE, SIG_IGN);
+
+    struct sockaddr_in server_addr, client_addr;
+    socklen_t client_len = sizeof(client_addr);
+
+    int serverfd = socket(AF_INET, SOCK_STREAM, 0);
+    handle_error(serverfd, "socket");
+
+    int opt = 1;
+    setsockopt(serverfd, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
+
+    memset(&server_addr, 0, sizeof(server_addr));
+    server_addr.sin_family = AF_INET;
+    server_addr.sin_port = htons(8009);
+    server_addr.sin_addr.s_addr = INADDR_ANY;
+
+    handle_error(bind(serverfd, (struct sockaddr*)&server_addr, sizeof(server_addr)), "bind");
+    handle_error(listen(serverfd, 5), "listen");
+
+    printf("聊天室服务器启动，端口 8009，等待连接...\n");
+
+    // 1. 创建 epoll 实例
+    epoll_fd = epoll_create(1);
+    handle_error(epoll_fd, "epoll_create");
+
+    // 2. 将监听 socket 加入 epoll
+    struct epoll_event ev;
+    ev.events = EPOLLIN;       // 水平触发（默认）
+    ev.data.fd = serverfd;
+    handle_error(epoll_ctl(epoll_fd, EPOLL_CTL_ADD, serverfd, &ev), "epoll_ctl ADD server");
+
+    init_commands();
+    load_users();
+    load_rooms();
+    if (rooms.empty()) {
+        init_default_room();
+        save_rooms();
+    }
+
+    struct epoll_event events[MAX_EVENTS];
+    printf("加载用户之后的nextuid是%d\n", next_uid);
+
+    while (1) {
+        // 3. 等待事件（超时1秒）
+        int nfds = epoll_wait(epoll_fd, events, MAX_EVENTS, 1000);
+        if (nfds < 0) {
+            if (errno == EINTR) continue;
+            perror("epoll_wait");
+            break;
+        }
+
+        // 心跳超时检查（使用 cleanup_connection 统一清理）
+        time_t now = time(NULL);
+        for (auto it = connections.begin(); it != connections.end(); ) {
+            Connection &conn = it->second;
+            if (conn.uid != -1 && (now - conn.last_ping) > 30) {
+                printf("UID=%d 心跳超时，断开连接\n", conn.uid);
+                send(it->first, "心跳超时，连接断开\n", 20, 0);
+                int fd = it->first;
+                ++it;                     // 先移动迭代器，避免失效
+                cleanup_connection(fd);   // 内部会 erase 并 epoll_ctl DEL
+            } else {
+                ++it;
+            }
+        }
+
+        // 4. 处理事件
+        for (int i = 0; i < nfds; ++i) {
+            int fd = events[i].data.fd;
+
+            // 处理新连接
+            if (fd == serverfd) {
+                int client_fd = accept(serverfd, (struct sockaddr*)&client_addr, &client_len);
+                if (client_fd < 0) {
+                    perror("accept");
+                    continue;
+                }
+                if (connections.size() >= MAX_CLIENTS) {
+                    std::string msg = "聊天室已满，请稍后再试。\n";
+                    send(client_fd, msg.c_str(), msg.size(), 0);
+                    close(client_fd);
+                    continue;
+                }
+                set_nonblocking(client_fd);
+                add_client(client_fd);
+
+                // 将新客户端 fd 加入 epoll
+                ev.events = EPOLLIN;
+                ev.data.fd = client_fd;
+                if (epoll_ctl(epoll_fd, EPOLL_CTL_ADD, client_fd, &ev) < 0) {
+                    perror("epoll_ctl ADD client");
+                    cleanup_connection(client_fd);
+                } else {
+                    printf("新客户端 fd=%d 接入\n", client_fd);
+                }
+                continue;
+            }
+
+            // 处理已有连接的数据
+            auto it = connections.find(fd);
+            if (it == connections.end()) {
+                // 不在连接池中，从 epoll 移除并关闭
+                epoll_ctl(epoll_fd, EPOLL_CTL_DEL, fd, NULL);
+                close(fd);
+                continue;
+            }
+            Connection &conn = it->second;
+
+            char buffer[BUFFER_SIZE];
+            int bytes = recv(fd, buffer, sizeof(buffer)-1, 0);
+            if (bytes <= 0) {
+                printf("fd=%d 断开连接\n", fd);
+                cleanup_connection(fd);
+                continue;
+            }
+
+            buffer[bytes] = '\0';
+            conn.recv_buffer.append(buffer, bytes);
+            conn.last_ping = time(NULL);
+
+            // 处理粘包
+            size_t pos;
+            bool conn_closed = false;
+            while (!conn_closed && (pos = conn.recv_buffer.find('\n')) != std::string::npos) {
+                std::string line = conn.recv_buffer.substr(0, pos);
+                conn.recv_buffer.erase(0, pos + 1);
+
+                try {
+                    json j = json::parse(line);
+                    int ret = handle_packet(fd, j);
+                    if (ret == -1) {
+                        printf("业务层要求关闭 fd=%d\n", fd);
+                        cleanup_connection(fd);
+                        conn_closed = true;
+                        break;
+                    }
+                } catch (const std::exception &e) {
+                    std::cerr << "JSON 解析错误: " << e.what() << std::endl;
+                    send(fd, "ERR 数据格式错误\n", 20, 0);
+                }
+            }
+        }
+    }
+
+    save_users();
+    save_rooms();
+    close(serverfd);
+    close(epoll_fd);
+    return 0;
+}
