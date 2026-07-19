@@ -11,7 +11,9 @@
 #include "json.hpp"
 #include <atomic>
 using json = nlohmann::json;
+//暂时不设置配置文件，先硬编码服务器IP和端口
 #define SERVER_IP "127.0.0.1"
+#define SERVER_PORT 8009
 std::atomic<bool> g_running(true);  // 线程退出标志
 void handle_error(int val, const char *msg) {
     if (val < 0) {
@@ -83,7 +85,7 @@ int connect_and_auth(const std::string &username, const std::string &password) {
     struct sockaddr_in server_addr;
     memset(&server_addr, 0, sizeof(server_addr));
     server_addr.sin_family = AF_INET;
-    server_addr.sin_port = htons(8009);
+    server_addr.sin_port = htons(SERVER_PORT);
     inet_pton(AF_INET, SERVER_IP, &server_addr.sin_addr);
     if (connect(sock, (struct sockaddr*)&server_addr, sizeof(server_addr)) < 0) {
         perror("connect");
