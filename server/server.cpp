@@ -3,7 +3,7 @@ using json = nlohmann::json;
 
 #define MAX_EVENTS 1024
 
-int epoll_fd;  // ★ 全局 epoll 描述符
+int epoll_fd;  // 全局 epoll 描述符
 
 void handle_error(int val, const char *msg) {
     if (val < 0) {
@@ -40,7 +40,7 @@ void cleanup_connection(int fd) {
         }
     }
     connections.erase(fd);
-    epoll_ctl(epoll_fd, EPOLL_CTL_DEL, fd, NULL);  // ★ 从 epoll 移除
+    epoll_ctl(epoll_fd, EPOLL_CTL_DEL, fd, NULL);  // 从 epoll 移除
     close(fd);
     printf("连接 fd=%d 已清理\n", fd);
 }
@@ -49,6 +49,12 @@ int main() {
     signal(SIGINT, signal_handler);
     signal(SIGTERM, signal_handler);
     signal(SIGPIPE, SIG_IGN);
+    // 初始化数据库连接
+    if(!DatabaseHandler::getInstance().init("tcp://127.0.0.1:3306", "root", "123456", "chatroom",3306)){
+        std::cerr << "数据库初始化失败，无法启动服务器" << std::endl;
+        return -1;
+    }
+    std::cout<< "数据库初始化成功" << std::endl;
 
     struct sockaddr_in server_addr, client_addr;
     socklen_t client_len = sizeof(client_addr);
@@ -80,7 +86,7 @@ int main() {
     handle_error(epoll_ctl(epoll_fd, EPOLL_CTL_ADD, serverfd, &ev), "epoll_ctl ADD server");
 
     init_commands();
-    load_users();
+    //load_users();//尝试使用数据库代替
     load_rooms();
     if (rooms.empty()) {
         init_default_room();
@@ -192,7 +198,7 @@ int main() {
         }
     }
 
-    save_users();
+    //save_users();
     save_rooms();
     close(serverfd);
     close(epoll_fd);

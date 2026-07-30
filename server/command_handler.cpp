@@ -3,6 +3,7 @@
 #include "client_manager.h"
 #include "room_manager.h"
 #include "server.h"
+#include "database_manager.h"
 #include <cstdio>
 #include <string>
 extern std::unordered_map<int,Client> clients;
@@ -341,95 +342,85 @@ int handle_packet(int fd, const json& j) {
             // 认证
             std::string username = j.value("username", "");
             std::string password = j.value("password", "");
-
+            
+            
             if (!is_valid_username(username) || !is_valid_password(password)) {
                 send(fd, "ERR 格式不合法\n", 20, 0);
                 return -1;
             }
+            //从数据库查找
+            Client client =DatabaseHandler::getInstance().findUserByName(username);
+            int uid = client.uid;
+            if(uid==-1){//没有查找到，需要注册
+                //注册成功了，数据库添加了这个人的信息
+                bool isRegisterSuccess=DatabaseHandler::getInstance().registerUser(username, password,next_uid,defaultRoomId);
+                if(isRegisterSuccess){
+                    conn.uid=next_uid;
+                    name_to_uid[username] = next_uid;
+                    uid_to_fd[next_uid] = fd;
+                    fd_to_uid[fd] = next_uid;
+                    next_uid++;
+                    conn.phase = PHASE_ACTIVE;
+                    conn.last_ping = time(NULL);
+                    conn.fd = fd;
+                     std::string welcome = ">>> 欢迎 " + username + " 加入聊天室 <<<\n";
+                    send(fd, welcome.c_str(), welcome.size(), 0);
+                    printf("新用户 %s (UID=%d) 登录成功\n", username.c_str(), next_uid - 1);
+                    rooms[defaultRoomId].members_uid.insert(next_uid - 1);
+                    std::string join_msg = ">>> " + username + " 加入了房间 <<<\n";
+                    printf("用户的id是%d\n", uid);
+                    printf("用户的现在房间是%d\n", client.current_room_id);
+                    broadcast_to_room(defaultRoomId, join_msg, next_uid - 1);
+                    //注册厚实加载到内存的，如果是数据库，应该保存到数据库和加载到redis
+                    //save_users();
+                    return 0;
+                }else{
+                    return -1;
+                }
+            }
+            //找到了，需要判断对不对
+            if(client.password==password){
+                //验证成功
+                auto old_fd_it = uid_to_fd.find(uid);
+                if (old_fd_it != uid_to_fd.end() && old_fd_it->second != fd) {
+                    int old_fd = old_fd_it->second;
+                    cleanup_connection(old_fd);   // 替换为 cleanup_connection，它会从 epoll 删除并清理业务
+                }
+                // 更新映射表
+                uid_to_fd[uid] = fd;
+                fd_to_uid[fd] = uid;
 
-            auto name_it = name_to_uid.find(username);
-            if (name_it == name_to_uid.end()) {
-                printf("在准备认证新用户的uid是%d\n", next_uid);
-                //新用户自身数据，未来升级为数据库
-                Client new_client;
-                new_client.name = username;
-                new_client.password = password;
-                new_client.uid = next_uid;
-                new_client.current_room_id = defaultRoomId;
-                conn.uid = next_uid;
-
-                //用于查找，未来升级为redis数据库
-                clients[next_uid] = new_client;
-                //网络层映射表
-                name_to_uid[username] = next_uid;
-                usernames.insert(username);
-                uid_to_fd[next_uid] = fd;
-                fd_to_uid[fd] = next_uid;
-                next_uid++;
+                // 更新连接状态
+                conn.uid = uid;
                 conn.phase = PHASE_ACTIVE;
                 conn.last_ping = time(NULL);
-                conn.fd = fd;
-                
-                std::string welcome = ">>> 欢迎 " + username + " 加入聊天室 <<<\n";
+
+                // 恢复房间（如果之前有）
+                int room_id = client.current_room_id;
+                if (rooms.find(room_id) == rooms.end()) {
+                    room_id = defaultRoomId;
+                    //更改数据，也用数据库，稍后再改
+                }
+                rooms[room_id].members_uid.insert(uid);
+
+                // 广播上线
+                std::string join_msg = ">>> " + client.name + " 回到了房间 <<<\n";
+                broadcast_to_room(room_id, join_msg, uid);
+
+                // 回复欢迎
+                std::string welcome = "欢迎回到 " + rooms[room_id].name + "\n";
                 send(fd, welcome.c_str(), welcome.size(), 0);
-                printf("新用户 %s (UID=%d) 登录成功\n", username.c_str(), next_uid - 1);
-                rooms[defaultRoomId].members_uid.insert(next_uid - 1);
-                std::string join_msg = ">>> " + username + " 加入了房间 <<<\n";
-                printf("用户的id是%d\n", new_client.uid);
-                printf("用户的现在房间是%d\n", new_client.current_room_id);
-                broadcast_to_room(defaultRoomId, join_msg, next_uid - 1);
-                //注册厚实加载到内存的，如果是数据库，应该保存到数据库和加载到redis
-                //save_users();
+
+                printf("用户 %s (UID=%d) 登录成功\n", client.name.c_str(), uid);
                 return 0;
-            }
-            
-            int uid = name_it==name_to_uid.end()?next_uid:name_it->second;
-            auto client_it = clients.find(uid);
-            if (client_it->second.password != password) {
-                send(fd, "ERR 密码错误\n", 20, 0);
+            }else if(client.password!=password){
                 return -1;
-            }
-
-            // 认证成功 
-           // 顶号处理：如果该 uid 已有连接，关闭旧的
-            auto old_fd_it = uid_to_fd.find(uid);
-            if (old_fd_it != uid_to_fd.end() && old_fd_it->second != fd) {
-                int old_fd = old_fd_it->second;
-                cleanup_connection(old_fd);   // 替换为 cleanup_connection，它会从 epoll 删除并清理业务
-            }
-            // 更新映射表
-            uid_to_fd[uid] = fd;
-            fd_to_uid[fd] = uid;
-
-            // 更新连接状态
-            conn.uid = uid;
-            conn.phase = PHASE_ACTIVE;
-            conn.last_ping = time(NULL);
-
-            // 恢复房间（如果之前有）
-            Client &user = clients[uid];
-            int room_id = user.current_room_id;
-            if (rooms.find(room_id) == rooms.end()) {
-                room_id = defaultRoomId;
-                user.current_room_id = defaultRoomId;
-            }
-            rooms[room_id].members_uid.insert(uid);
-
-            // 广播上线
-            std::string join_msg = ">>> " + user.name + " 回到了房间 <<<\n";
-            broadcast_to_room(room_id, join_msg, uid);
-
-            // 回复欢迎
-            std::string welcome = "欢迎回到 " + rooms[room_id].name + "\n";
-            send(fd, welcome.c_str(), welcome.size(), 0);
-
-            printf("用户 %s (UID=%d) 登录成功\n", user.name.c_str(), uid);
-            return 0;
-        } else {
+            }else {
             send(fd, "ERR 请先登录\n", 20, 0);
             return -1;
         }
     }
+}
 
     // 2. 已认证分支           
     // 处理聊天 

@@ -14,7 +14,7 @@
 #include <ctime>
 #include <unistd.h>
 #include <errno.h>
-
+#include <database_manager.h>
 void handle_error(int val, const char *msg) ;
 
 void signal_handler(int sig);
