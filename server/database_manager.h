@@ -16,8 +16,9 @@ public:
     DatabaseHandler(const DatabaseHandler&) = delete;
     DatabaseHandler& operator=(const DatabaseHandler&) = delete;
     bool getUserPassword(const std::string& username, std::string& passwordWaited);
-    bool registerUser(const std::string& username, const std::string& password, int uid,int currentRoomId);
+    bool registerUser(const std::string& username, const std::string& password,int currentRoomId);
     Client findUserByName(const std::string &username); 
+    int getUidByName(const std::string);
     ~DatabaseHandler();
 private:
     sql::Connection*conn_{nullptr};

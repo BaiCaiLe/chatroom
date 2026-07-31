@@ -1,3 +1,11 @@
 {
-    "next_uid": 1
+    "next_uid": 1,
+    "users": [
+        {
+            "current_room_id": -1,
+            "name": "",
+            "password": "",
+            "uid": 0
+        }
+    ]
 }

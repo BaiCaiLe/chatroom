@@ -1,73 +1,38 @@
-<<<<<<< HEAD
-# 忽略 IDE 配置文件夹
+# IDE 配置
 .vscode/
 .idea/
 
-# 忽略编译生成的目录
+# 编译生成目录
 build/
 cmake-build-debug/
 cmake-build-release/
+bin/
+obj/
 
-# 忽略临时文件（比如 Vim 的交换文件）
+# 临时文件
 *.swp
 *.tmp
 *~
+*.log
+*.bak
 
-# 忽略第三方依赖（nlohmann/json，详见 README）
-json.hpp
-server/json.hpp
-
-# 忽略编译产物
+# 运行时二进制文件（可执行文件）
 chat_server
 client
-=======
-# Prerequisites
-*.d
+*.exe
+*.out
+*.app
 
-# Compiled Object files
-*.slo
-*.lo
+# 对象文件与库
 *.o
 *.obj
-
-# Precompiled Headers
-*.gch
-*.pch
-
-# Linker files
-*.ilk
-
-# Debugger Files
-*.pdb
-
-# Compiled Dynamic libraries
+*.a
 *.so
 *.dylib
 *.dll
 *.so.*
 
-
-# Fortran module files
-*.mod
-*.smod
-
-# Compiled Static libraries
-*.lai
-*.la
-*.a
-*.lib
-
-# Executables
-*.exe
-*.out
-*.app
-
-# Build directories
-build/
-Build/
-build-*/
-
-# CMake generated files
+# CMake 生成文件
 CMakeFiles/
 CMakeCache.txt
 cmake_install.cmake
@@ -75,19 +40,11 @@ Makefile
 install_manifest.txt
 compile_commands.json
 
-# Temporary files
-*.tmp
-*.log
-*.bak
-*.swp
-
-# vcpkg
-vcpkg_installed/
-
-# debug information files
+# 调试信息文件
+*.pdb
+*.ilk
 *.dwo
 
-# test output & cache
+# 测试输出
 Testing/
 .cache/
->>>>>>> 6314f3ba2f4e129b9e7cb3ade36184ee802298d7

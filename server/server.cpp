@@ -50,7 +50,7 @@ int main() {
     signal(SIGTERM, signal_handler);
     signal(SIGPIPE, SIG_IGN);
     // 初始化数据库连接
-    if(!DatabaseHandler::getInstance().init("tcp://127.0.0.1:3306", "root", "123456", "chatroom",3306)){
+    if(!DatabaseHandler::getInstance().init("tcp://127.0.0.1:3306", "chatuser", "123456", "chatroom",3306)){
         std::cerr << "数据库初始化失败，无法启动服务器" << std::endl;
         return -1;
     }

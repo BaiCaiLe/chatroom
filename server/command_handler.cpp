@@ -350,16 +350,16 @@ int handle_packet(int fd, const json& j) {
             }
             //从数据库查找
             Client client =DatabaseHandler::getInstance().findUserByName(username);
+            std::cout<<client.name<<client.current_room_id<<client.password<<client.uid<<'\n';
             int uid = client.uid;
             if(uid==-1){//没有查找到，需要注册
                 //注册成功了，数据库添加了这个人的信息
-                bool isRegisterSuccess=DatabaseHandler::getInstance().registerUser(username, password,next_uid,defaultRoomId);
+                bool isRegisterSuccess=DatabaseHandler::getInstance().registerUser(username, password,defaultRoomId);
                 if(isRegisterSuccess){
-                    conn.uid=next_uid;
-                    name_to_uid[username] = next_uid;
-                    uid_to_fd[next_uid] = fd;
-                    fd_to_uid[fd] = next_uid;
-                    next_uid++;
+                    uid = DatabaseHandler::getInstance().getUidByName(username);
+                    name_to_uid[username] = uid;
+                    uid_to_fd[uid] = fd;
+                    fd_to_uid[fd] = uid;
                     conn.phase = PHASE_ACTIVE;
                     conn.last_ping = time(NULL);
                     conn.fd = fd;
@@ -398,6 +398,7 @@ int handle_packet(int fd, const json& j) {
                 // 恢复房间（如果之前有）
                 int room_id = client.current_room_id;
                 if (rooms.find(room_id) == rooms.end()) {
+                    client.current_room_id= defaultRoomId;
                     room_id = defaultRoomId;
                     //更改数据，也用数据库，稍后再改
                 }
@@ -412,6 +413,10 @@ int handle_packet(int fd, const json& j) {
                 send(fd, welcome.c_str(), welcome.size(), 0);
 
                 printf("用户 %s (UID=%d) 登录成功\n", client.name.c_str(), uid);
+                for (int uid : rooms[room_id].members_uid) {
+                // 对每个 uid 做处理，例如发送消息、统计等
+                    std::cout << "成员UID: " << uid << std::endl;
+                }
                 return 0;
             }else if(client.password!=password){
                 return -1;
@@ -428,6 +433,8 @@ int handle_packet(int fd, const json& j) {
         std::string msg = j.value("message", "");
         // 直接广播，不再特殊处理 exit（现在由 /exit 命令处理）
         std::string out = "[" + clients[conn.uid].name + "]: " + msg + "\n";
+        printf("收到聊天请求\n");
+        send_to_client(fd,"服务端收到\n");
         broadcast_to_room(clients[conn.uid].current_room_id, out, conn.uid);
         return 0;
     }

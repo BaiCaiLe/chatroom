@@ -56,7 +56,8 @@ bool DatabaseHandler::getUserPassword(const std::string& username,std::string& p
         return false;
     }
 }
-bool DatabaseHandler::registerUser(const std::string& username, const std::string& password, int uid,int currentRoomId){
+bool DatabaseHandler::registerUser(const std::string& username, const std::string& password,
+    int currentRoomId){
     std::lock_guard<std::mutex> lock(mtx_);
     if (!conn_) {
         std::cerr << "[Database] 未初始化连接" << std::endl;
@@ -64,10 +65,11 @@ bool DatabaseHandler::registerUser(const std::string& username, const std::strin
     }
     try {
         sql::PreparedStatement* pstmt = conn_->prepareStatement(
-            "INSERT INTO users (name, password) VALUES (?, ?)"
+            "INSERT INTO users (name, password, current_room_id) VALUES (?, ?, ?)"
         );
         pstmt->setString(1, username);
         pstmt->setString(2, password);
+        pstmt->setInt(3, currentRoomId);
         pstmt->execute();
         delete pstmt;
         return true;
@@ -79,7 +81,7 @@ bool DatabaseHandler::registerUser(const std::string& username, const std::strin
 Client DatabaseHandler::findUserByName(const std::string& username) {
     Client client;
     
-    // ⚠️ 极其重要：显式设置默认值为 -1，防止返回未初始化的垃圾值
+    // 极其重要：显式设置默认值为 -1，防止返回未初始化的垃圾值
     client.uid = -1;
     client.current_room_id = -1;
     client.name = "";
@@ -111,5 +113,27 @@ sql::Connection* DatabaseHandler::getConnection() {
     std::lock_guard<std::mutex> lock(mtx_);  // 确保线程安全
     return conn_;
 }
+int DatabaseHandler::getUidByName(const std::string username){
+    int retUid = -1;
+     try {
+        sql::Connection* conn = getConnection();
+        std::unique_ptr<sql::PreparedStatement> pstmt(
+            conn->prepareStatement("SELECT uid FROM users WHERE name = ?")
+        );
+        pstmt->setString(1, username);
+        std::unique_ptr<sql::ResultSet> res(pstmt->executeQuery());
+        
+        if (res->next()) {
+            // 查到了！
+            retUid = res->getInt("uid");
+        }
+        // 如果没查到，上面显式设置的 uid = -1 会原样返回
+    } catch (const sql::SQLException& e) {
+        std::cerr << "查询用户失败: " << e.what() << std::endl;
+    }
+    
+    return retUid;
+}
+
 
 
