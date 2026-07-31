@@ -6,7 +6,7 @@
 
 int add_client(int fd) {
     // 检查是否已存在
-    if (connections.find(fd) != connections.end()) return -1;
+    if (fd_to_connections.find(fd) != fd_to_connections.end()) return -1;
     
     // 插入新连接（未认证状态）
     Connection conn;
@@ -16,7 +16,7 @@ int add_client(int fd) {
     conn.phase = PHASE_AUTH;
     conn.last_ping = time(NULL);   //记录接入时间
     
-    connections[fd] = conn;
+    fd_to_connections[fd] = conn;
     printf("add_client，fd = %d（待认证）\n", fd);
     return fd;
 }

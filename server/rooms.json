@@ -1,13 +1,11 @@
 {
-    "next_room_id": 4,
+    "next_room_id": 10,
     "rooms": [
         {
             "admins_uid": [],
             "id": 0,
             "locked": false,
-            "members_uid": [
-                0
-            ],
+            "members_uid": [],
             "name": "大厅",
             "owner": "",
             "owner_uid": -1,

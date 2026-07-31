@@ -15,7 +15,7 @@ void handle_error(int val, const char *msg) {
 void signal_handler(int sig) {
     if (sig == SIGINT || sig == SIGTERM) {
         std::cout << "\n[系统] 收到退出信号，保存状态..." << std::endl;
-        save_users();
+        //save_users();
         save_rooms();
         exit(0);
     }
@@ -29,8 +29,8 @@ void set_nonblocking(int fd) {
 }
 
 void cleanup_connection(int fd) {
-    auto it = connections.find(fd);
-    if (it == connections.end()) return;
+    auto it = fd_to_connections.find(fd);
+    if (it == fd_to_connections.end()) return;
     int uid = it->second.uid;
     if (uid != -1) {
         uid_to_fd.erase(uid);
@@ -39,7 +39,7 @@ void cleanup_connection(int fd) {
             room_pair.second.members_uid.erase(uid);
         }
     }
-    connections.erase(fd);
+    fd_to_connections.erase(fd);
     epoll_ctl(epoll_fd, EPOLL_CTL_DEL, fd, NULL);  // 从 epoll 移除
     close(fd);
     printf("连接 fd=%d 已清理\n", fd);
@@ -107,7 +107,7 @@ int main() {
 
         // 心跳超时检查（使用 cleanup_connection 统一清理）
         time_t now = time(NULL);
-        for (auto it = connections.begin(); it != connections.end(); ) {
+        for (auto it = fd_to_connections.begin(); it != fd_to_connections.end(); ) {
             Connection &conn = it->second;
             if (conn.uid != -1 && (now - conn.last_ping) > 30) {
                 printf("UID=%d 心跳超时，断开连接\n", conn.uid);
@@ -131,7 +131,7 @@ int main() {
                     perror("accept");
                     continue;
                 }
-                if (connections.size() >= MAX_CLIENTS) {
+                if (fd_to_connections.size() >= MAX_CLIENTS) {
                     std::string msg = "聊天室已满，请稍后再试。\n";
                     send(client_fd, msg.c_str(), msg.size(), 0);
                     close(client_fd);
@@ -153,8 +153,8 @@ int main() {
             }
 
             // 处理已有连接的数据
-            auto it = connections.find(fd);
-            if (it == connections.end()) {
+            auto it = fd_to_connections.find(fd);
+            if (it == fd_to_connections.end()) {
                 // 不在连接池中，从 epoll 移除并关闭
                 epoll_ctl(epoll_fd, EPOLL_CTL_DEL, fd, NULL);
                 close(fd);

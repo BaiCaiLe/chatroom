@@ -46,6 +46,7 @@ struct Room {
 struct Connection{
     int fd;
     int uid;
+    int current_room_id;
     std::string recv_buffer;
     SessionPhase phase=PHASE_AUTH;
     time_t last_ping;

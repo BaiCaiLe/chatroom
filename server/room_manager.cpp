@@ -41,29 +41,29 @@ JoinRoomResult join_room(int client_idx, const std::string& room_name,const std:
     leave_room(client_idx);
     //加入新房间
     int new_room_id = it->second;
-    clients[client_idx].current_room_id = new_room_id;
+    uid_to_connections[client_idx].current_room_id = new_room_id;
     rooms[new_room_id].members_uid.insert(client_idx);
     return JoinRoomResult::SUCCESS;
 }
 //离开房间需要做一些判断：房间无人，要清除；是房主要转交房主，且房间对应的主人也要变；是管理员要清除
 //离开房间，函数内需要做的就是清除掉原房间关联
 int leave_room(int client_idx) {
-    int old_room = clients[client_idx].current_room_id;
+    int old_room = uid_to_connections[client_idx].current_room_id;
     Room&room=rooms[old_room];
     std::string old_room_name = rooms[old_room].name;
     //Client&client=clients[client_idx];
     //是房主
-    if(room.owner_uid == clients[client_idx].uid){
+    if(room.owner_uid == client_idx){
         if (room.members_uid.size() > 1) {
             // 不能选自己（因为还没从 members 移除）
             for (int member_uid: room.members_uid) {
-                if (member_uid != clients[client_idx].uid) {
-                    int new_owner_idx = clients[member_uid].uid;
+                if (member_uid != client_idx) {
+                    int new_owner_idx = member_uid;
                     if (new_owner_idx != -1) {
                         room.owner_uid = member_uid;
-                        room.owner = clients[new_owner_idx].name;
+                        room.owner = uid_to_name[new_owner_idx];
                         // 广播通知：新房主是 XXX
-                        broadcast_to_room(client_idx, ">>> " + clients[new_owner_idx].name + " 成为新房主 <<<\n", -1);
+                        broadcast_to_room(client_idx, ">>> " + uid_to_name[new_owner_idx]+ " 成为新房主 <<<\n", -1);
                         break;
                     }
                 }
@@ -71,10 +71,10 @@ int leave_room(int client_idx) {
         }
     }
     // 从原房间移除
-    rooms[old_room].members_uid.erase(clients[client_idx].uid);
+    rooms[old_room].members_uid.erase(client_idx);
     // 是管理员，删除
-    if(room.admins_uid.find(clients[client_idx].uid) != room.admins_uid.end()){
-        room.admins_uid.erase(clients[client_idx].uid);
+    if(room.admins_uid.find(client_idx) != room.admins_uid.end()){
+        room.admins_uid.erase(client_idx);
     }
     // 若房间为空且不是大厅，删除房间
     if (rooms[old_room].members_uid.empty()&&old_room != defaultRoomId) {
@@ -88,27 +88,27 @@ void leave_room_passive(int client_idx) {
     //被动离开，不会在大厅离开，所以不用做判断，即被踢出房间
     int is_leave_success = leave_room(client_idx);
     // 被踢回大厅，加入大厅
-    clients[client_idx].current_room_id = defaultRoomId;
-    rooms[defaultRoomId].members_uid.insert(clients[client_idx].uid);
-    std::string join_msg = ">>> " + clients[client_idx].name + " 加入了大厅 <<<\n";
-    broadcast_to_room(defaultRoomId, join_msg, clients[client_idx].uid);
-    std::string leave_msg = ">>> " + clients[client_idx].name + " 被踢出聊天室 <<<\n";
+    uid_to_connections[client_idx].current_room_id = defaultRoomId;
+    rooms[defaultRoomId].members_uid.insert(client_idx);
+    std::string join_msg = ">>> " + uid_to_name[client_idx] + " 加入了大厅 <<<\n";
+    broadcast_to_room(defaultRoomId, join_msg, client_idx);
+    std::string leave_msg = ">>> " + uid_to_name[client_idx] + " 被踢出聊天室 <<<\n";
     broadcast_to_room(is_leave_success, leave_msg, -1);
 }
 void leave_room_initiative(int client_idx){
     //主动离开，在大厅离开的时候要做出禁止
-    if(clients[client_idx].current_room_id==defaultRoomId){
+    if(uid_to_connections[client_idx].current_room_id==defaultRoomId){
         std::string leave_msg = ">>> 大厅禁止离开 <<<\n";
         broadcast_to_room(client_idx, leave_msg, -1);
         return ;
     }
     // 主动离开房间，加入大厅
     int is_leave_success = leave_room(client_idx);
-    clients[client_idx].current_room_id = defaultRoomId;
-    rooms[defaultRoomId].members_uid.insert(clients[client_idx].uid);
-    std::string join_msg = ">>> " + clients[client_idx].name + " 加入了大厅 <<<\n";
-    broadcast_to_room(defaultRoomId, join_msg, clients[client_idx].uid);
-    std::string leave_msg = ">>> " + clients[client_idx].name + " 离开了聊天室 <<<\n";
+    uid_to_connections[client_idx].current_room_id = defaultRoomId;
+    rooms[defaultRoomId].members_uid.insert(client_idx);
+    std::string join_msg = ">>> " + uid_to_name[client_idx] + " 加入了大厅 <<<\n";
+    broadcast_to_room(defaultRoomId, join_msg, client_idx);
+    std::string leave_msg = ">>> " + uid_to_name[client_idx] + " 离开了聊天室 <<<\n";
     broadcast_to_room(is_leave_success, leave_msg, -1);
 }
 void broadcast_to_room(int room_id, const std::string& msg, int exclude_uid) {
@@ -128,7 +128,7 @@ std::string get_room_member_list(int room_id) {
     if (it == rooms.end()) return "房间不存在\n";
     std::string result = ">>> 成员列表 <<<\n";
     for (int uid : it->second.members_uid) {
-        result += clients[uid].name + "\n";
+        result += uid_to_name[uid] + "\n";
     }
     return result;
 }
