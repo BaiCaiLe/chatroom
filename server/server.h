@@ -22,3 +22,5 @@ void signal_handler(int sig);
 void set_nonblocking(int fd) ;
 
 void cleanup_connection(int fd) ;
+
+void save_users();

@@ -6,7 +6,6 @@ using json = nlohmann::json;
 //std::unordered_map<int,Client> clients;//uid -> Client
 std::unordered_map<std::string,int> name_to_uid;//用户名->uid
 std::unordered_map<int,std::string> uid_to_name;// uid -> 用户名
-std::set<std::string> usernames;//用户名
 std::map<int, Room> rooms;
 std::map<std::string, int> roomNameToId;
 std::unordered_map<int, int> uid_to_fd;//uid -> fd

@@ -129,6 +129,7 @@ std::string get_room_member_list(int room_id) {
     std::string result = ">>> 成员列表 <<<\n";
     for (int uid : it->second.members_uid) {
         result += uid_to_name[uid] + "\n";
+        std::cout<<"uid是"<<uid<<','<<"uid_to_name[uid]是"<< uid_to_name[uid]<<'\n';
     }
     return result;
 }

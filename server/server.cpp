@@ -15,7 +15,7 @@ void handle_error(int val, const char *msg) {
 void signal_handler(int sig) {
     if (sig == SIGINT || sig == SIGTERM) {
         std::cout << "\n[系统] 收到退出信号，保存状态..." << std::endl;
-        //save_users();
+        save_users();
         save_rooms();
         exit(0);
     }
@@ -33,6 +33,7 @@ void cleanup_connection(int fd) {
     if (it == fd_to_connections.end()) return;
     int uid = it->second.uid;
     if (uid != -1) {
+        DatabaseHandler::getInstance().updateUserRoom(uid, uid_to_connections[uid].current_room_id);
         uid_to_fd.erase(uid);
         fd_to_uid.erase(fd);
         for (auto &room_pair : rooms) {
@@ -40,6 +41,7 @@ void cleanup_connection(int fd) {
         }
     }
     fd_to_connections.erase(fd);
+    uid_to_connections.erase(uid);
     epoll_ctl(epoll_fd, EPOLL_CTL_DEL, fd, NULL);  // 从 epoll 移除
     close(fd);
     printf("连接 fd=%d 已清理\n", fd);
@@ -198,9 +200,16 @@ int main() {
         }
     }
 
-    //save_users();
+    save_users();
     save_rooms();
     close(serverfd);
     close(epoll_fd);
     return 0;
+}
+void save_users(){
+    for(auto &pair : uid_to_connections){
+        int uid = pair.first;
+        Connection &conn = pair.second;
+        DatabaseHandler::getInstance().updateUserRoom(uid, uid_to_connections[uid].current_room_id);
+    }
 }

@@ -55,6 +55,7 @@ static int cmd_join(int idx,const json&args){
     }else if(join_ret==JoinRoomResult::ROOM_NOT_FOUND){
         send_to_client(fd, "房间不存在\n");
     }
+    printf("客户端的uid是%d,他的fd对connection的房间是%d,uid对connection的房间是%d\n",idx,fd_to_connections[fd].current_room_id,uid_to_connections[idx].current_room_id);
     return 0;
 }
 static int cmd_kick(int idx,const json&args){
@@ -141,10 +142,10 @@ static int cmd_create(int idx,const json&args){
         }
         //加入新的房间
         uid_to_connections[idx].current_room_id = new_id;
-        fd_to_connections[uid_to_fd[idx]].current_room_id= new_id;
+        //fd_to_connections[uid_to_fd[idx]].current_room_id= new_id;
         printf("名字是%s，uid是%d，现在的fd对connection的房间是%d,uid对的房间是%d\n",uid_to_name[idx].c_str(),idx,
             fd_to_connections[uid_to_fd[idx]].current_room_id,uid_to_connections[idx].current_room_id);
-        rooms[new_id].members_uid.insert(uid_to_connections[idx].uid);
+        rooms[new_id].members_uid.insert(idx);
         std::string ok_msg = ">>> 已创建房间 " + room_name + " <<<\n";
         send_to_client(fd, ok_msg);
         std::string create_broadcast = ">>> " + uid_to_name[idx]+ " 创建了房间 <<<\n";
@@ -290,6 +291,7 @@ static int cmd_exit(int idx,const json&args){
     if(it_fd==uid_to_fd.end()) return -1;
     int fd=it_fd->second;
     send_to_client(fd, ">>> 已退出聊天室 <<<\n");
+    
     cleanup_connection(fd);
     return -1;
 }
@@ -367,16 +369,23 @@ int handle_packet(int fd, const json& j) {
                     conn.phase = PHASE_ACTIVE;
                     conn.last_ping = time(NULL);
                     conn.fd = fd;
-                     std::string welcome = ">>> 欢迎 " + username + " 加入聊天室 <<<\n";
+                    conn.uid = uid;
+                    uid_to_connections[uid].fd = fd;
+                    uid_to_connections[uid].uid = uid;
+                    uid_to_connections[uid].current_room_id = defaultRoomId;
+                    rooms[defaultRoomId].members_uid.insert(uid);
+                    uid_to_name[uid] = username;
+                    std::string welcome = ">>> 欢迎 " + username + " 加入聊天室 <<<\n";
                     send(fd, welcome.c_str(), welcome.size(), 0);
                     printf("新用户 %s (UID=%d) 登录成功\n", username.c_str(), next_uid - 1);
                     rooms[defaultRoomId].members_uid.insert(next_uid - 1);
                     std::string join_msg = ">>> " + username + " 加入了房间 <<<\n";
                     printf("用户的id是%d\n", uid);
                     printf("用户的现在房间是%d\n", client.current_room_id);
-                    broadcast_to_room(defaultRoomId, join_msg, next_uid - 1);
-                    //注册厚实加载到内存的，如果是数据库，应该保存到数据库和加载到redis
-                    //save_users();
+                    broadcast_to_room(defaultRoomId, join_msg, uid);
+                    //注册后立即保存到数据库应该保存到数据库和加载到redis
+                    DatabaseHandler::getInstance().updateUserRoom(uid,defaultRoomId);
+
                     return 0;
                 }else{
                     return -1;
@@ -385,7 +394,7 @@ int handle_packet(int fd, const json& j) {
             //找到了，需要判断对不对
             if(client.password==password){
                 //验证成功
-                std::cout<<"进入注册"<<'\n';
+                std::cout<<"进入登陆"<<'\n';
                 auto old_fd_it = uid_to_fd.find(uid);
                 if (old_fd_it != uid_to_fd.end() && old_fd_it->second != fd) {
                     int old_fd = old_fd_it->second;
@@ -395,6 +404,7 @@ int handle_packet(int fd, const json& j) {
                 uid_to_fd[uid] = fd;
                 fd_to_uid[fd] = uid;
                 uid_to_name[uid] = client.name;
+                std::cout<<"登陆的时候，uid对应的名字是"<<uid_to_name[uid]<<'\n';
                 // 更新连接状态
                 conn.uid = uid;
                 conn.phase = PHASE_ACTIVE;
@@ -402,7 +412,12 @@ int handle_packet(int fd, const json& j) {
                 // 恢复房间（如果之前有）
                 int room_id = client.current_room_id;
                 conn.current_room_id= room_id;
-                std::cout<<"注册时候，房间的id是"<<conn.current_room_id<<'\n';
+                uid_to_connections[uid].fd=fd;
+                uid_to_connections[uid].uid=uid;
+                uid_to_connections[uid].current_room_id=room_id;
+                name_to_uid[client.name] = uid;
+                std::cout<<"登陆时候，房间的id是"<<conn.current_room_id<<'\n';
+                //房间被解散，重返大厅
                 if (rooms.find(room_id) == rooms.end()) {
                     room_id = defaultRoomId;
                     uid_to_connections[uid].current_room_id=room_id;
@@ -442,11 +457,14 @@ int handle_packet(int fd, const json& j) {
     if (type == "chat") {
         std::string msg = j.value("message", "");
         // 直接广播，不再特殊处理 exit（现在由 /exit 命令处理）
-        std::string out = "[" + uid_to_name[fd_to_connections[fd].uid]+ "]: " + msg + "\n";
+        std::string out = "[" + uid_to_name[fd_to_uid[fd]]+ "]: " + msg + "\n";
         printf("收到聊天请求\n");
         send_to_client(fd,"服务端收到\n");
-        std::cout<<conn.current_room_id<<'\n';
-        broadcast_to_room(conn.current_room_id, out, conn.uid);
+        int uid=fd_to_uid[fd];
+        int roomId=uid_to_connections[uid].current_room_id;
+        std::cout<<"conn的房间id是"<<conn.current_room_id<<'\n';
+        std::cout<<"roomId是"<<roomId<<'\n';
+        broadcast_to_room(roomId, out,uid);
         return 0;
     }
 

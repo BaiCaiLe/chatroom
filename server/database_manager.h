@@ -20,6 +20,7 @@ public:
     Client findUserByName(const std::string &username); 
     int getUidByName(const std::string);
     ~DatabaseHandler();
+    bool updateUserRoom(int uid,int roomId);
 private:
     sql::Connection*conn_{nullptr};
     std::mutex mtx_;

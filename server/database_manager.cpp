@@ -134,6 +134,30 @@ int DatabaseHandler::getUidByName(const std::string username){
     
     return retUid;
 }
+bool DatabaseHandler::updateUserRoom(int uid, int roomId) {
+    std::lock_guard<std::mutex> lock(mtx_);   // 确保线程安全
+    if (!conn_) {
+        std::cerr << "[Database] 未初始化连接" << std::endl;
+        return false;
+    }
+    try {
+        sql::PreparedStatement* pstmt = conn_->prepareStatement(
+            "UPDATE users SET current_room_id = ? WHERE uid = ?"
+        );
+        pstmt->setInt(1, roomId);
+        pstmt->setInt(2, uid);
+        int affected = pstmt->executeUpdate();  // 执行更新
+        delete pstmt;
+        if (affected == 0) {
+            std::cerr << "[Database] 未找到 uid=" << uid << " 的用户" << std::endl;
+            return false;
+        }
+        return true;
+    } catch (const sql::SQLException& e) {
+        std::cerr << "[Database] 更新房间ID失败: " << e.what() << std::endl;
+        return false;
+    }
+}
 
 
 
