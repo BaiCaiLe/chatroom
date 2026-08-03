@@ -4,10 +4,11 @@
 #include <cstdio>
 #include <fstream>
 #include "json.hpp"
-#include<iostream>
+#include <iostream>
+#include "database_manager.h"
 using json = nlohmann::json;
 void init_default_room() {
-    Room defaultRoom;
+    RoomSession defaultRoom;
     defaultRoom.id = defaultRoomId;
     defaultRoom.name = "大厅";
     defaultRoom.owner_uid= -1;
@@ -16,14 +17,10 @@ void init_default_room() {
 }
 
 int create_room(const std::string& name, int owner_uid) {
-    if (roomNameToId.find(name) != roomNameToId.end()) return -1;
-    Room newRoom;
-    newRoom.id = nextRoomId++;
-    newRoom.name = name;
-    newRoom.owner_uid = owner_uid;
-    rooms[newRoom.id] = newRoom;
-    roomNameToId[name] = newRoom.id;
-    return newRoom.id;
+    int newRoomId = DatabaseHandler::getInstance().createRoom(name, owner_uid);
+    if(newRoomId==-1) std::cout<<"创建失败"<<'\n';
+    else std::cout<<"创建成功"<<'\n';
+    return newRoomId;
 }
 
 //加入房间应该分为离开原房间和加入新房间两个步骤
@@ -42,14 +39,18 @@ JoinRoomResult join_room(int client_idx, const std::string& room_name,const std:
     //加入新房间
     int new_room_id = it->second;
     uid_to_connections[client_idx].current_room_id = new_room_id;
-    rooms[new_room_id].members_uid.insert(client_idx);
+    rooms[new_room_id].online_members_uid.insert(client_idx);
+    DatabaseHandler::getInstance().updateUserRoom(client_idx,new_room_id);
+    DatabaseHandler::getInstance().addFixedMember(new_room_id, client_idx);
+    std::cout<<"客户端的uid是"<<client_idx<<",他的fd对connection的房间是"<<fd_to_connections[uid_to_fd[client_idx]].current_room_id<<",uid对connection的房间是"<<uid_to_connections[client_idx].current_room_id<<'\n';
+    std::cout<<"房间的id是"<<new_room_id<<",房间的名字是"<<rooms[new_room_id].name<<",房间的主题是"<<rooms[new_room_id].topic<<",房间的锁定状态是"<<rooms[new_room_id].locked<<",房间的密码是"<<rooms[new_room_id].password<<'\n';
     return JoinRoomResult::SUCCESS;
 }
 //离开房间需要做一些判断：房间无人，要清除；是房主要转交房主，且房间对应的主人也要变；是管理员要清除
 //离开房间，函数内需要做的就是清除掉原房间关联
 int leave_room(int client_idx) {
     int old_room = uid_to_connections[client_idx].current_room_id;
-    Room&room=rooms[old_room];
+    RoomSession&room=rooms[old_room];
     std::string old_room_name = rooms[old_room].name;
     //Client&client=clients[client_idx];
     //是房主
@@ -61,7 +62,6 @@ int leave_room(int client_idx) {
                     int new_owner_idx = member_uid;
                     if (new_owner_idx != -1) {
                         room.owner_uid = member_uid;
-                        room.owner = uid_to_name[new_owner_idx];
                         // 广播通知：新房主是 XXX
                         broadcast_to_room(client_idx, ">>> " + uid_to_name[new_owner_idx]+ " 成为新房主 <<<\n", -1);
                         break;
@@ -89,7 +89,9 @@ void leave_room_passive(int client_idx) {
     int is_leave_success = leave_room(client_idx);
     // 被踢回大厅，加入大厅
     uid_to_connections[client_idx].current_room_id = defaultRoomId;
-    rooms[defaultRoomId].members_uid.insert(client_idx);
+    rooms[defaultRoomId].online_members_uid.insert(client_idx);
+    DatabaseHandler::getInstance().updateUserRoom(client_idx,defaultRoomId);
+    DatabaseHandler::getInstance().removeFixedMember(defaultRoomId, client_idx);
     std::string join_msg = ">>> " + uid_to_name[client_idx] + " 加入了大厅 <<<\n";
     broadcast_to_room(defaultRoomId, join_msg, client_idx);
     std::string leave_msg = ">>> " + uid_to_name[client_idx] + " 被踢出聊天室 <<<\n";
@@ -183,7 +185,6 @@ void save_rooms() {
         room_json["members_uid"] = room.members_uid;   // set<int> 自动转 JSON 数组
         room_json["topic"] = room.topic;
         room_json["owner_uid"] = room.owner_uid;
-        room_json["owner"] = room.owner;
         room_json["admins_uid"] = room.admins_uid;
         room_json["locked"] = room.locked;
         room_json["password"] = room.password;
@@ -222,7 +223,6 @@ void load_rooms() {
             room.members_uid = room_json.value("members_uid", std::set<int>{});
             room.topic = room_json.value("topic", "");
             room.owner_uid = room_json["owner_uid"];
-            room.owner = room_json.value("owner", "");
             room.admins_uid = room_json.value("admins_uid", std::set<int>{});
             room.locked = room_json.value("locked", false);
             room.password = room_json.value("password", "");

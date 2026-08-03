@@ -21,6 +21,41 @@ public:
     int getUidByName(const std::string);
     ~DatabaseHandler();
     bool updateUserRoom(int uid,int roomId);
+    bool loadRoomForInit(int roomId, 
+                         std::string& outName,
+                         std::string& outTopic,
+                         int& outOwnerUid, 
+                         bool& outLocked, 
+                         std::string& outPassword,
+                         std::set<int>& outAdmins);
+    // 更新房主
+    bool updateRoomOwner(int roomId, int newOwnerUid);
+
+    //添加管理员
+    bool addAdmin(int roomId, int uid);
+
+    // 移除管理员
+    bool removeAdmin(int roomId, int uid);
+
+    // 添加固定成员（用户加入房间）
+    bool addFixedMember(int roomId, int uid);
+
+    // 移除固定成员（用户退房或被踢）
+    bool removeFixedMember(int roomId, int uid);
+
+    // 更新锁定状态
+    bool updateRoomLocked(int roomId, bool locked);
+
+    // 更新房间密码
+    bool updateRoomPassword(int roomId, const std::string& password);
+
+    //修改房间主题（不过我觉得未来变成公告的功能更好）
+    bool updateRoomTopic(int roomId, const std::string& topic);
+    // 创建房间
+    int createRoom(const std::string& roomName, int creatorUid);
+    //原子操作，用户移动房间
+    bool moveUserToRoom(int uid, int fromRoomId, int toRoomId);
+
 private:
     sql::Connection*conn_{nullptr};
     std::mutex mtx_;

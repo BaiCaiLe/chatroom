@@ -37,7 +37,7 @@ void cleanup_connection(int fd) {
         uid_to_fd.erase(uid);
         fd_to_uid.erase(fd);
         for (auto &room_pair : rooms) {
-            room_pair.second.members_uid.erase(uid);
+            room_pair.second.online_members_uid.erase(uid);
         }
     }
     fd_to_connections.erase(fd);

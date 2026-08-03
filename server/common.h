@@ -37,7 +37,6 @@ struct Room {
     std::string topic;//房间主题
     //房主
     int owner_uid;
-    std:: string owner;//房主名
     std::set<int> admins_uid;//管理员的uid集合
     bool locked = false;//是否锁定
     std::string password;//房间密码
@@ -50,6 +49,16 @@ struct Connection{
     std::string recv_buffer;
     SessionPhase phase=PHASE_AUTH;
     time_t last_ping;
+};
+struct RoomSession{
+    int id;
+    std::set<int> online_members_uid;
+    std::set<int> admins_uid;
+    bool locked=false;
+    int owner_uid;
+    std::string password;
+    std::string name ;
+    std::string topic;
 };
 // 加入房间的结果状态
 enum class JoinRoomResult {
