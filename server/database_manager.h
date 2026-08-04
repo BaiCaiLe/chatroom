@@ -18,7 +18,7 @@ public:
     bool getUserPassword(const std::string& username, std::string& passwordWaited);
     bool registerUser(const std::string& username, const std::string& password,int currentRoomId);
     Client findUserByName(const std::string &username); 
-    int getUidByName(const std::string);
+    int getUidByName(const std::string&username);
     ~DatabaseHandler();
     bool updateUserRoom(int uid,int roomId);
     bool loadRoomForInit(int roomId, 
@@ -55,7 +55,10 @@ public:
     int createRoom(const std::string& roomName, int creatorUid);
     //原子操作，用户移动房间
     bool moveUserToRoom(int uid, int fromRoomId, int toRoomId);
-
+    //加载固定成员
+    bool loadRoomFixedMembers(int roomId, std::set<int>& outFixedMembers);
+    //服务器运行结束时候调用
+    bool syncAllRoomsToDB(std::unordered_map<int, RoomSession>& rooms);
 private:
     sql::Connection*conn_{nullptr};
     std::mutex mtx_;

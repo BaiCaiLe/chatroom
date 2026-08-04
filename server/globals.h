@@ -10,8 +10,8 @@
 // 全局变量声明（定义在 globals.cpp）
 //extern std::unordered_map<int,Client> clients;//uid -> Client
 extern std::set<std::string> usernames;
-extern std::map<int, RoomSession> rooms;  // room_id -> Room,业务层内存操控，逻辑上的房间
-extern std::map<std::string, int> roomNameToId; // 房间名 -> room_id
+extern std::unordered_map<int, RoomSession> rooms;  // room_id -> Room,业务层内存操控，逻辑上的房间
+extern std::unordered_map<std::string, int> roomNameToId; // 房间名 -> room_id
 extern std::unordered_map<std::string,int> name_to_uid;//用户名 -> uid
 extern std::unordered_map<int, std::string> uid_to_name;//uid -> 用户名
 extern std::unordered_map<int, int> uid_to_fd;  // uid -> fd

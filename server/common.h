@@ -67,6 +67,7 @@ enum class JoinRoomResult {
     WRONG_PASSWORD,         // 密码错误
     ROOM_LOCKED,            // 房间已锁定
     ALREADY_IN_ROOM,        // 已经在房间里
-    ROOM_FULL               // 房间已满
+    ROOM_FULL,              // 房间已满
+    OWNER_CANNOT_LEAVE      // 房主不能离开房间
 };
 #endif

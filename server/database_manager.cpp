@@ -113,27 +113,34 @@ sql::Connection* DatabaseHandler::getConnection() {
     std::lock_guard<std::mutex> lock(mtx_);  // 确保线程安全
     return conn_;
 }
-int DatabaseHandler::getUidByName(const std::string username){
-    int retUid = -1;
-     try {
-        sql::Connection* conn = getConnection();
+
+//   根据用户名查询 UID  
+int DatabaseHandler::getUidByName(const std::string& username) {
+    std::lock_guard<std::mutex> lock(mtx_);  // 加锁，和你的其他函数保持一致
+    if (!conn_) {
+        std::cerr << "[Database] 未初始化连接" << std::endl;
+        return -1;
+    }
+
+    try {
         std::unique_ptr<sql::PreparedStatement> pstmt(
-            conn->prepareStatement("SELECT uid FROM users WHERE name = ?")
+            conn_->prepareStatement("SELECT uid FROM users WHERE name = ?")
         );
         pstmt->setString(1, username);
         std::unique_ptr<sql::ResultSet> res(pstmt->executeQuery());
         
         if (res->next()) {
-            // 查到了！
-            retUid = res->getInt("uid");
+            return res->getInt("uid");
         }
-        // 如果没查到，上面显式设置的 uid = -1 会原样返回
+        // 用户名不存在，返回 -1
+        return -1;
+
     } catch (const sql::SQLException& e) {
-        std::cerr << "查询用户失败: " << e.what() << std::endl;
+        std::cerr << "[Database] getUidByName 失败: " << e.what() << std::endl;
+        return -1;
     }
-    
-    return retUid;
 }
+
 bool DatabaseHandler::updateUserRoom(int uid, int roomId) {
     std::lock_guard<std::mutex> lock(mtx_);   // 线程安全
     if (!conn_) {
@@ -364,7 +371,7 @@ bool DatabaseHandler::updateRoomPassword(int roomId, const std::string& password
     }
 }
 
-// ========== 修改房间主题 ==========
+//   修改房间主题  
 bool DatabaseHandler::updateRoomTopic(int roomId, const std::string& newTopic) {
     std::lock_guard<std::mutex> lock(mtx_);
     if (!conn_) {
@@ -544,6 +551,134 @@ bool DatabaseHandler::moveUserToRoom(int uid, int fromRoomId, int toRoomId) {
     }
 }
 
+// 加载房间固定成员列表（全体成员） 
+bool DatabaseHandler::loadRoomFixedMembers(int roomId, std::set<int>& outFixedMembers) {
+    std::lock_guard<std::mutex> lock(mtx_);   // 线程安全
+    if (!conn_) {
+        std::cerr << "[Database] 未初始化连接" << std::endl;
+        return false;
+    }
 
+    try {
+        outFixedMembers.clear();  // 清空输出容器
+
+        std::unique_ptr<sql::PreparedStatement> pstmt(
+            conn_->prepareStatement("SELECT user_id FROM room_members WHERE room_id = ?")
+        );
+        pstmt->setInt(1, roomId);
+        std::unique_ptr<sql::ResultSet> res(pstmt->executeQuery());
+
+        while (res->next()) {
+            outFixedMembers.insert(res->getInt("user_id"));
+        }
+
+        return true;  // 即使查不到任何成员，也算成功（outFixedMembers 为空）
+    } catch (const sql::SQLException& e) {
+        std::cerr << "[Database] loadRoomFixedMembers 失败: " << e.what() << std::endl;
+        return false;
+    }
+}
+
+//   同步所有内存房间到数据库  
+bool DatabaseHandler::syncAllRoomsToDB(std::unordered_map<int, RoomSession>& rooms) {
+    std::lock_guard<std::mutex> lock(mtx_);
+    if (!conn_) {
+        std::cerr << "[Database] 未初始化连接" << std::endl;
+        return false;
+    }
+
+    // 如果哈希表为空，直接返回成功（无事可做）
+    if (rooms.empty()) {
+        std::cout << "[Database] 没有房间需要同步" << std::endl;
+        return true;
+    }
+
+    std::cout << "[Database] 开始同步 " << rooms.size() << " 个房间到数据库..." << std::endl;
+
+    int successCount = 0;
+    int failCount = 0;
+
+    try {
+        // ----- 开启一个大的事务（全部房间一起提交） -----
+        conn_->setAutoCommit(false);
+
+        for (const auto& pair : rooms) {
+            int roomId = pair.first;
+            const RoomSession& session = pair.second;
+
+            try {
+                // ----- 1. 更新房间主表（topic, owner_uid, locked, password）-----
+                std::unique_ptr<sql::PreparedStatement> pstmtRoom(
+                    conn_->prepareStatement(
+                        "UPDATE rooms SET topic = ?, owner_uid = ?, locked = ?, password = ? WHERE id = ?"
+                    )
+                );
+                pstmtRoom->setString(1, session.topic);
+                pstmtRoom->setInt(2, session.owner_uid);
+                pstmtRoom->setInt(3, session.locked ? 1 : 0);
+                pstmtRoom->setString(4, session.password);
+                pstmtRoom->setInt(5, roomId);
+                int affected = pstmtRoom->executeUpdate();
+
+                if (affected == 0) {
+                    std::cerr << "[Database] 警告：房间 " << roomId << " 在数据库中不存在，跳过同步" << std::endl;
+                    failCount++;
+                    continue;
+                }
+
+                // ----- 2. 全量同步管理员（先删后插）-----
+                std::unique_ptr<sql::PreparedStatement> pstmtDeleteAdmin(
+                    conn_->prepareStatement("DELETE FROM room_admins WHERE room_id = ?")
+                );
+                pstmtDeleteAdmin->setInt(1, roomId);
+                pstmtDeleteAdmin->executeUpdate();
+
+                // 批量插入管理员（如果集合不为空）
+                if (!session.admins_uid.empty()) {
+                    // 构造批量插入 SQL（一条语句插多个值，性能更好）
+                    std::string sql = "INSERT INTO room_admins (room_id, user_id) VALUES ";
+                    int count = 0;
+                    for (int uid : session.admins_uid) {
+                        if (count++ > 0) sql += ", ";
+                        sql += "(" + std::to_string(roomId) + ", " + std::to_string(uid) + ")";
+                    }
+                    sql += ";";
+
+                    std::unique_ptr<sql::Statement> stmt(conn_->createStatement());
+                    stmt->executeUpdate(sql);
+                }
+
+                // ----- 注意：不同步 online_members_uid -----
+                // 在线状态是临时的，服务器重启后自然丢失，不需要持久化
+
+                successCount++;
+
+            } catch (const sql::SQLException& e) {
+                std::cerr << "[Database] 同步房间 " << roomId << " 失败: " << e.what() << std::endl;
+                failCount++;
+                // 继续同步下一个房间（不中断整个流程）
+            }
+        }
+
+        // ----- 提交事务（全部房间一起提交） -----
+        conn_->commit();
+        conn_->setAutoCommit(true);
+
+        std::cout << "[Database] 同步完成！成功: " << successCount 
+                  << " 个房间，失败: " << failCount << " 个房间" << std::endl;
+
+        return (failCount == 0);  // 全部成功才返回 true
+
+    } catch (const sql::SQLException& e) {
+        std::cerr << "[Database] 同步过程中发生严重错误，回滚所有操作: " << e.what() << std::endl;
+        try {
+            conn_->rollback();
+            conn_->setAutoCommit(true);
+        } catch (...) {
+            // 回滚失败忽略
+        }
+        return false;
+    }
+}
 
 

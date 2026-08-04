@@ -6,7 +6,6 @@
 #include "database_manager.h"
 #include <cstdio>
 #include <string>
-//extern std::unordered_map<int,Client> uid_to_connections;
 static std::unordered_map<std::string,CommandHandler> cmd_map;
 int handle_cmd(int idx, const std::string& type, const json& args) {
     auto it = cmd_map.find(type);
@@ -42,6 +41,7 @@ static int cmd_join(int idx,const json&args){
     }
     //加入房间
     JoinRoomResult join_ret=join_room(idx, room_name,pwd);
+    //join函数内部修改用户、房间状态信息
     //根据不同的情况，返回不同的提示
     if (join_ret==JoinRoomResult::SUCCESS) {
         std::string ok_msg = ">>> 已加入房间 " + room_name + " <<<\n";
@@ -54,6 +54,14 @@ static int cmd_join(int idx,const json&args){
         send_to_client(fd, "房间已锁定，暂时无法加入\n");
     }else if(join_ret==JoinRoomResult::ROOM_NOT_FOUND){
         send_to_client(fd, "房间不存在\n");
+    }else if(join_ret==JoinRoomResult::FAILED_TO_MOVE){
+        send_to_client(fd, "数据库迁移失败，请稍后再试\n");
+    }else if(join_ret==JoinRoomResult::OWNER_CANNOT_LEAVE){
+        send_to_client(fd, "房主不能离开房间,请使用命令转移房主\n");
+    }else if(join_ret==JoinRoomResult::ALREADY_IN_ROOM){
+        send_to_client(fd, "已经在房间里\n");
+    }else if(join_ret==JoinRoomResult::ROOM_FULL){
+        send_to_client(fd, "房间已满，无法加入\n");
     }
     printf("客户端的uid是%d,他的fd对connection的房间是%d,uid对connection的房间是%d\n",idx,fd_to_connections[fd].current_room_id,uid_to_connections[idx].current_room_id);
     return 0;
@@ -95,7 +103,7 @@ static int cmd_kick(int idx,const json&args){
         bool is_target_common=!is_room_owner(uid_to_connections[idx].current_room_id,target_uid)&&!is_room_admin(uid_to_connections[idx].current_room_id,target_uid);
         //房主||(管理员&&踢掉普通用户)
         if(is_owner||(is_admin&&is_target_common)){
-                leave_room_passive(get_uid_by_username(target));
+                leave_room_passive(target_uid);
                 send_to_client(fd, ">>> 已将 " + target + " 踢出房间 <<<\n");
                 //通知被踢的人
                 auto it_target_fd = uid_to_fd.find(target_uid);
@@ -423,7 +431,7 @@ int handle_packet(int fd, const json& j) {
                 if (rooms.find(room_id) == rooms.end()) {
                      // 内存没有：尝试从数据库加载（内置了存在性检查） 
                     RoomSession session;
-                    session.room_id = room_id;
+                    session.id = room_id;
                     std::set<int> admins;
                     
                     // 关键一步：这里返回 false，就代表数据库里没有这个房间

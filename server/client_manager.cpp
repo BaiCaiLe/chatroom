@@ -3,7 +3,7 @@
 #include "room_manager.h"
 #include <unistd.h>
 #include <cstring>
-
+#include "database_manager.h"
 int add_client(int fd) {
     // 检查是否已存在
     if (fd_to_connections.find(fd) != fd_to_connections.end()) return -1;
@@ -40,9 +40,9 @@ bool is_valid_password(const std::string& password) {
     return true;
 }
 int get_uid_by_username(const std::string& name){
-    auto it = name_to_uid.find(name);
-    if(it == name_to_uid.end()) return -1;
-    return it->second;
+    int uid = -1;
+    uid = DatabaseHandler::getInstance().getUidByName(name);
+    return uid;
 }
 
 
