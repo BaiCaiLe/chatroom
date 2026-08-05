@@ -59,6 +59,12 @@ public:
     bool loadRoomFixedMembers(int roomId, std::set<int>& outFixedMembers);
     //服务器运行结束时候调用
     bool syncAllRoomsToDB(std::unordered_map<int, RoomSession>& rooms);
+    //计算房间全体成员数量
+    int countRoomMembers(int roomId);
+    //解散房间
+    bool dissolveRoom(int roomId);
+    //修改用户密码
+    bool updateUserPassword(int uid, const std::string& newPassword);
 private:
     sql::Connection*conn_{nullptr};
     std::mutex mtx_;

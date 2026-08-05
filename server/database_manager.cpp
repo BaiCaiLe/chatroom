@@ -599,7 +599,7 @@ bool DatabaseHandler::syncAllRoomsToDB(std::unordered_map<int, RoomSession>& roo
     int failCount = 0;
 
     try {
-        // ----- 开启一个大的事务（全部房间一起提交） -----
+        //   开启一个大的事务（全部房间一起提交）  
         conn_->setAutoCommit(false);
 
         for (const auto& pair : rooms) {
@@ -607,7 +607,7 @@ bool DatabaseHandler::syncAllRoomsToDB(std::unordered_map<int, RoomSession>& roo
             const RoomSession& session = pair.second;
 
             try {
-                // ----- 1. 更新房间主表（topic, owner_uid, locked, password）-----
+                //   1. 更新房间主表（topic, owner_uid, locked, password） 
                 std::unique_ptr<sql::PreparedStatement> pstmtRoom(
                     conn_->prepareStatement(
                         "UPDATE rooms SET topic = ?, owner_uid = ?, locked = ?, password = ? WHERE id = ?"
@@ -626,7 +626,7 @@ bool DatabaseHandler::syncAllRoomsToDB(std::unordered_map<int, RoomSession>& roo
                     continue;
                 }
 
-                // ----- 2. 全量同步管理员（先删后插）-----
+                //   2. 全量同步管理员（先删后插） 
                 std::unique_ptr<sql::PreparedStatement> pstmtDeleteAdmin(
                     conn_->prepareStatement("DELETE FROM room_admins WHERE room_id = ?")
                 );
@@ -648,7 +648,7 @@ bool DatabaseHandler::syncAllRoomsToDB(std::unordered_map<int, RoomSession>& roo
                     stmt->executeUpdate(sql);
                 }
 
-                // ----- 注意：不同步 online_members_uid -----
+                //  注意：不同步 online_members_uid  
                 // 在线状态是临时的，服务器重启后自然丢失，不需要持久化
 
                 successCount++;
@@ -660,7 +660,7 @@ bool DatabaseHandler::syncAllRoomsToDB(std::unordered_map<int, RoomSession>& roo
             }
         }
 
-        // ----- 提交事务（全部房间一起提交） -----
+        //   提交事务（全部房间一起提交）  
         conn_->commit();
         conn_->setAutoCommit(true);
 
@@ -677,6 +677,57 @@ bool DatabaseHandler::syncAllRoomsToDB(std::unordered_map<int, RoomSession>& roo
         } catch (...) {
             // 回滚失败忽略
         }
+        return false;
+    }
+}
+
+//   查询房间固定成员数量  
+int DatabaseHandler::countRoomMembers(int roomId) {
+    std::lock_guard<std::mutex> lock(mtx_);
+    if (!conn_) {
+        std::cerr << "[Database] 未初始化连接" << std::endl;
+        return -1;
+    }
+
+    try {
+        std::unique_ptr<sql::PreparedStatement> pstmt(
+            conn_->prepareStatement("SELECT COUNT(*) FROM room_members WHERE room_id = ?")
+        );
+        pstmt->setInt(1, roomId);
+        std::unique_ptr<sql::ResultSet> res(pstmt->executeQuery());
+        
+        if (res->next()) {
+            return res->getInt(1);
+        }
+        return 0;
+    } catch (const sql::SQLException& e) {
+        std::cerr << "[Database] countRoomMembers 失败: " << e.what() << std::endl;
+        return -1;
+    }
+}
+// 修改用户登录密码
+bool DatabaseHandler::updateUserPassword(int uid, const std::string& newPassword) {
+    std::lock_guard<std::mutex> lock(mtx_);
+    if (!conn_) {
+        std::cerr << "[Database] 未初始化连接" << std::endl;
+        return false;
+    }
+
+    try {
+        std::unique_ptr<sql::PreparedStatement> pstmt(
+            conn_->prepareStatement("UPDATE users SET password = ? WHERE uid = ?")
+        );
+        pstmt->setString(1, newPassword);
+        pstmt->setInt(2, uid);
+        int affected = pstmt->executeUpdate();
+
+        if (affected == 0) {
+            std::cerr << "[Database] 用户 uid=" << uid << " 不存在，修改密码失败" << std::endl;
+            return false;
+        }
+        return true;
+    } catch (const sql::SQLException& e) {
+        std::cerr << "[Database] updateUserPassword 失败: " << e.what() << std::endl;
         return false;
     }
 }

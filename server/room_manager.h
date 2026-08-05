@@ -13,8 +13,6 @@ int create_room(const std::string& name, int owner_uid);
 // 加入房间（通过房间名），返回 true 成功
 JoinRoomResult join_room(int client_idx, const std::string& room_name,const std::string&password="");
 
-// 离开当前房间并回到大厅
-int leave_room(int client_idx);
 //主动离开房间
 void leave_room_initiative(int client_idx);
 //被动离开房间（踢出）

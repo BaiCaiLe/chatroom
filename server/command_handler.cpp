@@ -133,36 +133,40 @@ static int cmd_create(int idx,const json&args){
     auto it_fd = uid_to_fd.find(idx);
     if(it_fd==uid_to_fd.end()) return 0;
     int fd=it_fd->second;
-    if(uid_to_connections[idx].current_room_id==defaultRoomId) rooms[defaultRoomId].online_members_uid.erase(uid_to_connections[idx].uid);
-        if (!args.contains("room")) {
-            send_to_client(fd, "ERR 请输入房间名称\n");
-            return 0;
-        }
-        std::string room_name = args["room"];
-        int new_id = create_room(room_name, idx);
-        if (new_id == -1) {
-            send_to_client(fd, "ERR 房间已存在\n");
-            return 0;
-        }
-        // 离开当前房间（若有）
-        if (uid_to_connections[idx].current_room_id != -1) {
-            leave_room(idx);
-        }
-        //加入新的房间
-        uid_to_connections[idx].current_room_id = new_id;
-        //fd_to_connections[uid_to_fd[idx]].current_room_id= new_id;
-        printf("名字是%s，uid是%d，现在的fd对connection的房间是%d,uid对的房间是%d\n",uid_to_name[idx].c_str(),idx,
-            fd_to_connections[uid_to_fd[idx]].current_room_id,uid_to_connections[idx].current_room_id);
-        rooms[new_id].online_members_uid.insert(idx);
-        std::string ok_msg = ">>> 已创建房间 " + room_name + " <<<\n";
-        send_to_client(fd, ok_msg);
-        std::string create_broadcast = ">>> " + uid_to_name[idx]+ " 创建了房间 <<<\n";
-        //创建房间广播
-        broadcast_to_room(defaultRoomId, create_broadcast, uid_to_connections[idx].uid);
-        
-        rooms[new_id].owner_uid = uid_to_connections[idx].uid;
+    if(uid_to_connections[idx].current_room_id != defaultRoomId) {
+        send_to_client(fd, "ERR 只能在大厅创建房间，请先离开当前房间\n");
         return 0;
+    }
+                    
+    if (!args.contains("room")) {
+        send_to_client(fd, "ERR 请输入房间名称\n");
+        return 0;
+    }
+    std::string room_name = args["room"];
+    int new_id = create_room(room_name, idx);
+    if (new_id == -1) {
+        send_to_client(fd, "ERR 房间已存在\n");
+        return 0;
+    }
+    //房间保存到内存
+    rooms[new_id].name = room_name;
+    rooms[new_id].owner_uid = idx;
+    //加入新的房间
+    DatabaseHandler::getInstance().moveUserToRoom(idx, defaultRoomId, new_id);
+    uid_to_connections[idx].current_room_id = new_id;
+    printf("名字是%s，uid是%d，现在的fd对connection的房间是%d,uid对的房间是%d\n",uid_to_name[idx].c_str(),idx,
+        fd_to_connections[uid_to_fd[idx]].current_room_id,uid_to_connections[idx].current_room_id);
+    rooms[new_id].online_members_uid.insert(idx);
+    std::string ok_msg = ">>> 已创建房间 " + room_name + " <<<\n";
+    send_to_client(fd, ok_msg);
+    std::string create_broadcast = ">>> " + uid_to_name[idx]+ " 创建了房间 <<<\n";
+    //创建房间广播
+    broadcast_to_room(defaultRoomId, create_broadcast, uid_to_connections[idx].uid);
+    
+    rooms[new_id].owner_uid = uid_to_connections[idx].uid;
+    return 0;
 }
+
 static int cmd_leave(int idx,const json&args){
     auto it_fd = uid_to_fd.find(idx);
     if(it_fd==uid_to_fd.end()) return 0;
@@ -175,6 +179,7 @@ static int cmd_leave(int idx,const json&args){
         send_to_client(fd, ">>> 已离开房间，回到大厅 <<<\n");
         return 0;
 }
+
 static int cmd_prv(int idx,const json&args){
     auto it_fd = uid_to_fd.find(idx);
     if(it_fd==uid_to_fd.end()) return 0;
@@ -210,6 +215,7 @@ static int cmd_psw(int idx,const json&args){
     int fd=it_fd->second;
     if(is_room_owner(uid_to_connections[idx].current_room_id,idx)){
         rooms[uid_to_connections[idx].current_room_id].password=args["password"];
+        DatabaseHandler::getInstance().updateRoomPassword(uid_to_connections[idx].current_room_id, args["password"]);
         send_to_client(fd,">>> 已设置房间密码 <<<\n");
     }
     else{
@@ -225,10 +231,12 @@ static int cmd_lock(int idx,const json&args){
         if(args["lock"]=="on"){
             rooms[uid_to_connections[idx].current_room_id].locked=true;
             send_to_client(fd,">>> 已锁定房间 <<<\n");
+            DatabaseHandler::getInstance().updateRoomLocked(uid_to_connections[idx].current_room_id, true);
         }
         else if(args["lock"]=="off"){
             rooms[uid_to_connections[idx].current_room_id].locked=false;
             send_to_client(fd,">>> 已解锁房间 <<<\n");
+            DatabaseHandler::getInstance().updateRoomLocked(uid_to_connections[idx].current_room_id, false);
         }
     }
     else{
@@ -243,6 +251,7 @@ static int cmd_topic(int idx,const json&args){
     if((is_room_owner(uid_to_connections[idx].current_room_id,uid_to_connections[idx].uid)||is_room_admin(uid_to_connections[idx].current_room_id,uid_to_connections[idx].uid))&&args.contains("topic")){
         if(DatabaseHandler::getInstance().updateRoomTopic(uid_to_connections[idx].current_room_id, args["topic"])){
             rooms[uid_to_connections[idx].current_room_id].topic=args["topic"];
+
         }    
             send_to_client(fd,">>> 已设置房间主题 <<<\n");
         }
@@ -270,8 +279,9 @@ static int cmd_setadmin(int idx,const json&args){
     if(is_room_owner(uid_to_connections[idx].current_room_id,uid_to_connections[idx].uid)&&args.contains("user")){
         rooms[uid_to_connections[idx].current_room_id].admins_uid.insert(uid_to_connections[get_uid_by_username(args["user"])].uid);
         send_to_client(fd,">>> 已设置管理员 <<<\n");
+        DatabaseHandler::getInstance().addAdmin(uid_to_connections[idx].current_room_id, get_uid_by_username(args["user"]));
     }
-    else{
+        else{
         send_to_client(fd,"ERR 状态错误，无法设置管理员\n");
     }
     return 0;
@@ -281,6 +291,7 @@ static int cmd_unsetadmin(int idx,const json&args){
     if(it_fd==uid_to_fd.end()) return 0;
     int fd=it_fd->second;
     if(is_room_owner(uid_to_connections[idx].current_room_id,uid_to_connections[idx].uid)&&args.contains("user")){
+        DatabaseHandler::getInstance().removeAdmin(uid_to_connections[idx].current_room_id, get_uid_by_username(args["user"]));
         rooms[uid_to_connections[idx].current_room_id].admins_uid.erase(uid_to_connections[get_uid_by_username(args["user"])].uid);
         send_to_client(fd,">>> 已取消管理员 <<<\n");
     }
@@ -317,10 +328,12 @@ static int cmd_cgpsw(int idx,const json&args){
         send_to_client(fd,"ERR 密码格式不合法\n");
         return 0;
     }
-    //等待之后数据库补全
+    if(DatabaseHandler::getInstance().updateUserPassword(idx,new_password)){
+        send_to_client(fd,">>> 已修改密码 <<<\n");
 
-    send_to_client(fd,">>> 已修改密码 <<<\n");
-    //save_users();
+    }else {
+        send_to_client(fd,"ERR 修改密码失败\n");
+    }
     return 0;
 }
 void init_commands() {
@@ -454,7 +467,7 @@ int handle_packet(int fd, const json& j) {
                         // 回复欢迎
                         std::string welcome = "欢迎回到 " + rooms[room_id].name + "\n";
                         send(fd, welcome.c_str(), welcome.size(), 0);
-                        return ;
+                        return 0;
                     }
                     //找到了，数据库里面有，那就加载到内存里面
                     session.admins_uid = admins;

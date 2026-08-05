@@ -32,6 +32,15 @@ void cleanup_connection(int fd) {
     auto it = fd_to_connections.find(fd);
     if (it == fd_to_connections.end()) return;
     int uid = it->second.uid;
+    int room_id = it->second.current_room_id;
+    if(rooms[room_id].online_members_uid.find(uid) != rooms[room_id].online_members_uid.end()) {
+        rooms[room_id].online_members_uid.erase(uid);
+        if(rooms[room_id].online_members_uid.empty() && room_id != defaultRoomId) {
+            // 房间空了，内存不保存不在线房间。以后应该用redis缓存
+            rooms.erase(room_id);
+            std::cout << "房间 " << room_id << " 已解散" << std::endl;
+        }
+    }
     if (uid != -1) {
         DatabaseHandler::getInstance().updateUserRoom(uid, uid_to_connections[uid].current_room_id);
         uid_to_fd.erase(uid);
@@ -89,14 +98,13 @@ int main() {
 
     init_commands();
     //load_users();//尝试使用数据库代替
-    load_rooms();
+    //load_rooms();//用数据库替代，只有有用户时候，房间才激活
     if (rooms.empty()) {
         init_default_room();
         save_rooms();
     }
 
     struct epoll_event events[MAX_EVENTS];
-    printf("加载用户之后的nextuid是%d\n", next_uid);
 
     while (1) {
         // 3. 等待事件（超时1秒）

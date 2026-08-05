@@ -80,6 +80,18 @@ void leave_room_initiative(int client_idx){
         broadcast_to_room(client_idx, leave_msg, -1);
         return ;
     }
+    //房主禁止离开房间，需要转移房主。否则，应该是解散命令
+    int member_count = DatabaseHandler::getInstance().countRoomMembers(uid_to_connections[client_idx].current_room_id);
+    if(member_count<=0){
+        std::cout<<"房间人数小于等于0，可能是数据库错误"<<'\n';
+        return ;
+    }
+    if(is_room_owner(uid_to_connections[client_idx].current_room_id,client_idx)&&member_count>1){
+        std::string leave_msg = ">>> 房主禁止离开房间，请使用命令转移房主 <<<\n";
+        broadcast_to_room(client_idx, leave_msg, -1);
+        return ;
+    }
+
     // 主动离开房间，加入大厅
     int old_room_id = uid_to_connections[client_idx].current_room_id;
     bool is_leave_success = DatabaseHandler::getInstance().moveUserToRoom(client_idx,uid_to_connections[client_idx].current_room_id,defaultRoomId);
