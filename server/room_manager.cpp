@@ -18,6 +18,10 @@ void init_default_room() {
 
 int create_room(const std::string& name, int owner_uid) {
     int newRoomId = DatabaseHandler::getInstance().createRoom(name, owner_uid);
+    roomNameToId[name] = newRoomId;
+    rooms[newRoomId].name = name;
+    rooms[newRoomId].owner_uid = owner_uid;
+    rooms[newRoomId].online_members_uid.insert(owner_uid);
     if(newRoomId==-1) std::cout<<"创建失败"<<'\n';
     else std::cout<<"创建成功"<<'\n';
     return newRoomId;
@@ -75,20 +79,22 @@ void leave_room_passive(int client_idx) {
 }
 void leave_room_initiative(int client_idx){
     //主动离开，在大厅离开的时候要做出禁止
+    std::cout<<uid_to_name[client_idx]<<"想主动离开"<<'\n';
     if(uid_to_connections[client_idx].current_room_id==defaultRoomId){
         std::string leave_msg = ">>> 大厅禁止离开 <<<\n";
-        broadcast_to_room(client_idx, leave_msg, -1);
+        send_to_client(client_idx, leave_msg);
         return ;
     }
     //房主禁止离开房间，需要转移房主。否则，应该是解散命令
     int member_count = DatabaseHandler::getInstance().countRoomMembers(uid_to_connections[client_idx].current_room_id);
+    std::cout<<"房间人数是"<<member_count;
     if(member_count<=0){
         std::cout<<"房间人数小于等于0，可能是数据库错误"<<'\n';
         return ;
     }
     if(is_room_owner(uid_to_connections[client_idx].current_room_id,client_idx)&&member_count>1){
-        std::string leave_msg = ">>> 房主禁止离开房间，请使用命令转移房主 <<<\n";
-        broadcast_to_room(client_idx, leave_msg, -1);
+        std::string leave_msg = ">>> 房主禁止离开房间，请使用命令转移房主,或者选择解散房间 <<<\n";
+        send_to_client(uid_to_fd[client_idx], leave_msg);
         return ;
     }
 
@@ -128,11 +134,11 @@ std::string get_room_member_list(int room_id) {
         result += uid_to_name[uid] + "\n";
         std::cout<<"uid是"<<uid<<','<<"uid_to_name[uid]是"<< uid_to_name[uid]<<'\n';
     }
-    std::set<int> all_members;
+    std::vector<std::string> all_members;
     result+="全体成员\n";
-    DatabaseHandler::getInstance().loadRoomFixedMembers(it->first, all_members);
-    for(auto it:all_members){
-        result+=uid_to_name[it]+'\n';
+    DatabaseHandler::getInstance().getRoomAllMemberNames(room_id,all_members);
+    for(const auto&name:all_members){
+        result+=name+'\n';
     }
     result+="房主是"+uid_to_name[it->second.owner_uid]+'\n';
     return result;

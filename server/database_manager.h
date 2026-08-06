@@ -65,6 +65,8 @@ public:
     bool dissolveRoom(int roomId);
     //修改用户密码
     bool updateUserPassword(int uid, const std::string& newPassword);
+    //获取房间的所有用户名
+    bool getRoomAllMemberNames(int roomId, std::vector<std::string>& outNames);
 private:
     sql::Connection*conn_{nullptr};
     std::mutex mtx_;

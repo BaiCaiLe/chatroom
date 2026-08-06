@@ -731,5 +731,27 @@ bool DatabaseHandler::updateUserPassword(int uid, const std::string& newPassword
         return false;
     }
 }
+// 获取房间所有成员（含用户名） 
+bool DatabaseHandler::getRoomAllMemberNames(int roomId, std::vector<std::string>& outNames) {
+    std::lock_guard<std::mutex> lock(mtx_);
+    if (!conn_) return false;
 
-
+    try {
+        outNames.clear();
+        std::unique_ptr<sql::PreparedStatement> pstmt(
+            conn_->prepareStatement(
+                "SELECT u.name FROM room_members rm JOIN users u ON rm.user_id = u.uid WHERE rm.room_id = ?"
+            )
+        );
+        pstmt->setInt(1, roomId);
+        std::unique_ptr<sql::ResultSet> res(pstmt->executeQuery());
+        
+        while (res->next()) {
+            outNames.push_back(res->getString("name"));
+        }
+        return true;
+    } catch (const sql::SQLException& e) {
+        std::cerr << "[Database] getRoomAllMemberNames 失败: " << e.what() << std::endl;
+        return false;
+    }
+}

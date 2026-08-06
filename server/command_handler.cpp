@@ -33,6 +33,7 @@ static int cmd_join(int idx,const json&args){
     //提取参数
     std::string room_name = args["room"];
     std::string pwd=args.value("pwd","");
+    std::cout<<"现在的房间号是"<<uid_to_connections[idx].current_room_id<<"要加入"<<roomNameToId[room_name]<<std::endl;
     //判断是否重复，不得加入重复加入房间
     if(uid_to_connections[idx].current_room_id==roomNameToId[room_name]){
         std::string msg="不能重复加入房间\n";
@@ -151,6 +152,7 @@ static int cmd_create(int idx,const json&args){
     //房间保存到内存
     rooms[new_id].name = room_name;
     rooms[new_id].owner_uid = idx;
+    rooms[uid_to_connections[idx].current_room_id].online_members_uid.erase(idx);
     //加入新的房间
     DatabaseHandler::getInstance().moveUserToRoom(idx, defaultRoomId, new_id);
     uid_to_connections[idx].current_room_id = new_id;
@@ -176,7 +178,6 @@ static int cmd_leave(int idx,const json&args){
             return 0;
         }
         leave_room_initiative(idx);
-        send_to_client(fd, ">>> 已离开房间，回到大厅 <<<\n");
         return 0;
 }
 
@@ -472,6 +473,8 @@ int handle_packet(int fd, const json& j) {
                     //找到了，数据库里面有，那就加载到内存里面
                     session.admins_uid = admins;
                     rooms[room_id] = session;
+                    printf("房间id%d的名字是%s，主人uid是%d\n", room_id, session.name.c_str(), session.owner_uid);
+                    roomNameToId[session.name] = room_id;  // 同步房间名到ID的映射
                     //数据库有这个房间，只是不在内存，需要加载到内存里面
                 }
                 //  加载成功，填充内存 
