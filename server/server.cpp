@@ -42,7 +42,7 @@ void cleanup_connection(int fd) {
         }
     }
     if (uid != -1) {
-        DatabaseHandler::getInstance().updateUserRoom(uid, uid_to_connections[uid].current_room_id);
+        DatabaseHandler::getInstance().updateUserRoom(uid, uid_to_connections[uid]->current_room_id);
         uid_to_fd.erase(uid);
         fd_to_uid.erase(fd);
         for (auto &room_pair : rooms) {
@@ -217,7 +217,7 @@ int main() {
 void save_users(){
     for(auto &pair : uid_to_connections){
         int uid = pair.first;
-        Connection &conn = pair.second;
-        DatabaseHandler::getInstance().updateUserRoom(uid, uid_to_connections[uid].current_room_id);
+        Connection *conn = pair.second;
+        DatabaseHandler::getInstance().updateUserRoom(uid, uid_to_connections[uid]->current_room_id);
     }
 }

@@ -11,7 +11,7 @@ std::unordered_map<std::string, int> roomNameToId;
 std::unordered_map<int, int> uid_to_fd;//uid -> fd
 std::unordered_map<int,int> fd_to_uid;//fd -> uid
 std::unordered_map<int, Connection> fd_to_connections; // fd -> Connection
-std::unordered_map<int, Connection> uid_to_connections;// uid -> Connection
+std::unordered_map<int, Connection*> uid_to_connections;// uid -> Connection
 int nextRoomId = 1;
 const int defaultRoomId = 0;
 int client_uid = 0;

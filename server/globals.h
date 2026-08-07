@@ -17,7 +17,7 @@ extern std::unordered_map<int, std::string> uid_to_name;//uid -> 用户名
 extern std::unordered_map<int, int> uid_to_fd;  // uid -> fd
 extern std::unordered_map<int, int> fd_to_uid;
 extern std::unordered_map<int, Connection> fd_to_connections; // fd -> Connection
-extern std::unordered_map<int, Connection> uid_to_connections;// uid -> Connection
+extern std::unordered_map<int, Connection*> uid_to_connections;// uid -> Connection
 extern int nextRoomId;
 extern const int defaultRoomId;                 // 大厅ID = 0
 extern int client_uid;
