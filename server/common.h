@@ -49,6 +49,7 @@ struct Connection{
     std::string recv_buffer;
     SessionPhase phase=PHASE_AUTH;
     time_t last_ping;
+    bool pending_close = false; // 连接是否待关闭
 };
 struct RoomSession{
     int id;

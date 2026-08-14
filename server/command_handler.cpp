@@ -77,6 +77,8 @@ static int cmd_kick(int idx,const json&args){
             return 0;
         }   
         std::string target = args["user"];
+        std::cout<<"要踢的人是"<<target<<std::endl;
+        std::cout<<"uid是"<<get_uid_by_username(target)<<std::endl;
         //不能踢自己
         if(target==uid_to_name[idx]){
             send_to_client(fd,"ERR 不能踢自己\n");
@@ -312,8 +314,7 @@ static int cmd_exit(int idx,const json&args){
     if(it_fd==uid_to_fd.end()) return -1;
     int fd=it_fd->second;
     send_to_client(fd, ">>> 已退出聊天室 <<<\n");
-    
-    cleanup_connection(fd);
+    push_to_close_queue(fd); // 将 fd 放入关闭队列，等待主线程处理
     return -1;
 }
 static int cmd_cgpsw(int idx,const json&args){
@@ -375,6 +376,7 @@ int handle_packet(int fd, const json& j) {
             std::cout<<"进入认证分支，用户名："<<username<<'\n';
             if (!is_valid_username(username) || !is_valid_password(password)) {
                 send(fd, "ERR 格式不合法\n", 20, 0);
+                 push_to_close_queue(fd);; // 将 fd 放入关闭队列，等待主线程处理
                 return -1;
             }
             //从数据库查找
@@ -411,6 +413,8 @@ int handle_packet(int fd, const json& j) {
 
                     return 0;
                 }else{
+                     push_to_close_queue(fd);; // 将 fd 放入关闭队列，等待主线程处理
+                    send(fd, "ERR 注册失败\n", 20, 0);
                     return -1;
                 }
             }
@@ -495,10 +499,13 @@ int handle_packet(int fd, const json& j) {
                 }
                 return 0;
                 }else if(client.password!=password){
+                     push_to_close_queue(fd);; // 将 fd 放入关闭队列，等待主线程处理
+                    send(fd, "ERR 密码错误\n", 20, 0);
                     return -1;
                 }
             else {
                 send(fd, "ERR 请先登录\n", 20, 0);
+                 push_to_close_queue(fd);; // 将 fd 放入关闭队列，等待主线程处理
                 return -1;
             }
         }

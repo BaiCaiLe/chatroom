@@ -59,8 +59,13 @@ JoinRoomResult join_room(int client_idx, const std::string& room_name,const std:
 
 void leave_room_passive(int client_idx) {
     //被动离开,被踢出房间
-    int old_room_id = uid_to_connections[client_idx]->current_room_id;
-    bool is_leave_success = DatabaseHandler::getInstance().moveUserToRoom(client_idx,uid_to_connections[client_idx]->current_room_id,defaultRoomId);
+    int old_room_id = DatabaseHandler::getInstance().getUserCurrentRoom(client_idx);
+    if(old_room_id==-1){
+        std::cout<<"数据库里没有这个用户的房间信息"<<'\n';
+        return ;
+    }
+    std::cout<<uid_to_name[client_idx]<<"被踢出房间"<<'\n';
+    bool is_leave_success = DatabaseHandler::getInstance().moveUserToRoom(client_idx,old_room_id,defaultRoomId);
     // 被踢回大厅，加入大厅
     if(!is_leave_success) {
         std::cout << "迁移失败\n";
@@ -69,6 +74,10 @@ void leave_room_passive(int client_idx) {
     rooms[old_room_id].online_members_uid.erase(client_idx);
     if(is_room_admin(old_room_id,client_idx)){
         rooms[old_room_id].admins_uid.erase(client_idx);
+    }
+    auto it = uid_to_connections.find(client_idx);
+    if (it == uid_to_connections.end()) {
+        return;//若不在线，没有在线状态，不更新在线状态
     }
     uid_to_connections[client_idx]->current_room_id = defaultRoomId;
     rooms[defaultRoomId].online_members_uid.insert(client_idx);

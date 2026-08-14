@@ -1,12 +1,12 @@
 # 编译器设置
 CXX = g++
-CXXFLAGS = -std=c++17 -pthread -I.
+CXXFLAGS = -std=c++17 -g -pthread -I.
 
 # 目标可执行文件名
 TARGET = chat_server
 
 # 服务器端源文件（添加了 database_manager.cpp）
-SRCS = server.cpp client_manager.cpp room_manager.cpp command_handler.cpp globals.cpp database_manager.cpp
+SRCS = server.cpp client_manager.cpp room_manager.cpp command_handler.cpp globals.cpp database_manager.cpp threadpool.cpp
 OBJS = $(SRCS:.cpp=.o)
 
 # 默认目标

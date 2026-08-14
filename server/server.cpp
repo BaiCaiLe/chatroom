@@ -1,4 +1,5 @@
 #include "server.h"
+
 using json = nlohmann::json;
 
 #define MAX_EVENTS 1024
@@ -85,6 +86,7 @@ int main() {
     handle_error(listen(serverfd, 5), "listen");
 
     printf("聊天室服务器启动，端口 8009，等待连接...\n");
+    ThreadPool pool(4); //创建4个线程
 
     // 1. 创建 epoll 实例
     epoll_fd = epoll_create(1);
@@ -107,6 +109,15 @@ int main() {
     struct epoll_event events[MAX_EVENTS];
 
     while (1) {
+        while(!closed_fds.empty()) {
+            int fd = closed_fds.front();
+            closed_fds.pop();
+            
+            // cleanup_connection 内部会调用 epoll_ctl DEL 和 close，
+            // 并且会从 fd_to_connections 中 erase 掉这个 fd。
+            // 状态和映射一起被清除了，不需要额外擦除 set。
+            cleanup_connection(fd); 
+        }
         // 3. 等待事件（超时1秒）
         int nfds = epoll_wait(epoll_fd, events, MAX_EVENTS, 1000);
         if (nfds < 0) {
@@ -161,13 +172,16 @@ int main() {
                 }
                 continue;
             }
-
             // 处理已有连接的数据
             auto it = fd_to_connections.find(fd);
             if (it == fd_to_connections.end()) {
                 // 不在连接池中，从 epoll 移除并关闭
                 epoll_ctl(epoll_fd, EPOLL_CTL_DEL, fd, NULL);
                 close(fd);
+                continue;
+            }
+            if (it->second.pending_close) {
+                // 正在关闭中，忽略此次事件
                 continue;
             }
             Connection &conn = it->second;
@@ -193,13 +207,7 @@ int main() {
 
                 try {
                     json j = json::parse(line);
-                    int ret = handle_packet(fd, j);
-                    if (ret == -1) {
-                        printf("业务层要求关闭 fd=%d\n", fd);
-                        cleanup_connection(fd);
-                        conn_closed = true;
-                        break;
-                    }
+                    pool.enqueue(handle_packet,fd,j);
                 } catch (const std::exception &e) {
                     std::cerr << "JSON 解析错误: " << e.what() << std::endl;
                     send(fd, "ERR 数据格式错误\n", 20, 0);
@@ -220,4 +228,17 @@ void save_users(){
         Connection *conn = pair.second;
         DatabaseHandler::getInstance().updateUserRoom(uid, uid_to_connections[uid]->current_room_id);
     }
+}
+void push_to_close_queue(int fd) {
+    // 加锁保护队列
+    std::lock_guard<std::mutex> lock(close_mtx);
+    
+    // ★ 先在连接池里标记状态
+    auto it = fd_to_connections.find(fd);
+    if (it != fd_to_connections.end()) {
+        it->second.pending_close = true;
+    }
+    
+    // 再入队
+    closed_fds.push(fd);
 }

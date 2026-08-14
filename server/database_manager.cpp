@@ -755,3 +755,30 @@ bool DatabaseHandler::getRoomAllMemberNames(int roomId, std::vector<std::string>
         return false;
     }
 }
+
+//  获取用户当前房间 ID 
+int DatabaseHandler::getUserCurrentRoom(int uid) {
+    std::lock_guard<std::mutex> lock(mtx_);
+    if (!conn_) {
+        std::cerr << "[Database] 未初始化连接" << std::endl;
+        return -1;
+    }
+
+    try {
+        std::unique_ptr<sql::PreparedStatement> pstmt(
+            conn_->prepareStatement("SELECT current_room_id FROM users WHERE uid = ?")
+        );
+        pstmt->setInt(1, uid);
+        std::unique_ptr<sql::ResultSet> res(pstmt->executeQuery());
+        
+        if (res->next()) {
+            return res->getInt("current_room_id");
+        }
+        // 用户不存在
+        return -1;
+    } catch (const sql::SQLException& e) {
+        std::cerr << "[Database] getUserCurrentRoom 失败: " << e.what() << std::endl;
+        return -1;
+    }
+}
+

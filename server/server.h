@@ -1,4 +1,3 @@
-// server.cpp (epoll 完整版)
 #include "common.h"
 #include "globals.h"
 #include "client_manager.h"
@@ -14,7 +13,8 @@
 #include <ctime>
 #include <unistd.h>
 #include <errno.h>
-#include <database_manager.h>
+#include "database_manager.h"
+#include "threadpool.h"
 void handle_error(int val, const char *msg) ;
 
 void signal_handler(int sig);
@@ -24,3 +24,5 @@ void set_nonblocking(int fd) ;
 void cleanup_connection(int fd) ;
 
 void save_users();
+
+void push_to_close_queue(int fd);
