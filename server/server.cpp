@@ -17,7 +17,7 @@ void signal_handler(int sig) {
     if (sig == SIGINT || sig == SIGTERM) {
         std::cout << "\n[系统] 收到退出信号，保存状态..." << std::endl;
         save_users();
-        save_rooms();
+        //save_rooms();
         exit(0);
     }
 }
@@ -87,7 +87,7 @@ int main() {
 
     printf("聊天室服务器启动，端口 8009，等待连接...\n");
     ThreadPool pool(4); //创建4个线程
-
+    SerializedExecutor executor(pool);  
     // 1. 创建 epoll 实例
     epoll_fd = epoll_create(1);
     handle_error(epoll_fd, "epoll_create");
@@ -103,7 +103,7 @@ int main() {
     //load_rooms();//用数据库替代，只有有用户时候，房间才激活
     if (rooms.empty()) {
         init_default_room();
-        save_rooms();
+        //save_rooms();
     }
 
     struct epoll_event events[MAX_EVENTS];
@@ -204,10 +204,17 @@ int main() {
             while (!conn_closed && (pos = conn.recv_buffer.find('\n')) != std::string::npos) {
                 std::string line = conn.recv_buffer.substr(0, pos);
                 conn.recv_buffer.erase(0, pos + 1);
-
+                std::cout << "[收包调试] 当前解析出的原始数据: " << line << std::endl;
                 try {
                     json j = json::parse(line);
-                    pool.enqueue(handle_packet,fd,j);
+                    int uid = conn.uid;  // 注意 conn 是引用，在 lambda 捕获时要小心生命周期
+                    if (uid == -1) {
+                        // 未登录用户（登录/注册）直接交给线程池
+                        pool.enqueue(handle_packet, fd, j);
+                    } else {
+                        // 已登录用户使用序列化执行器
+                        executor.submit(uid, handle_packet, fd, j);
+                    }
                 } catch (const std::exception &e) {
                     std::cerr << "JSON 解析错误: " << e.what() << std::endl;
                     send(fd, "ERR 数据格式错误\n", 20, 0);
@@ -217,7 +224,7 @@ int main() {
     }
 
     save_users();
-    save_rooms();
+    //save_rooms();
     close(serverfd);
     close(epoll_fd);
     return 0;

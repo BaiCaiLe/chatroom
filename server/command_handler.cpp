@@ -380,7 +380,10 @@ int handle_packet(int fd, const json& j) {
                 return -1;
             }
             //从数据库查找
-            Client client =DatabaseHandler::getInstance().findUserByName(username);
+            std::cout << "Before findUserByName" << std::endl;
+            Client client = DatabaseHandler::getInstance().findUserByName(username);
+            std::cout << "After findUserByName" << std::endl;
+            
             std::cout<<client.name<<client.current_room_id<<client.password<<client.uid<<'\n';
             int uid = client.uid;
             if(uid==-1){//没有查找到，需要注册

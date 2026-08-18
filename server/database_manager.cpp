@@ -32,13 +32,13 @@ bool DatabaseHandler::init(const std::string& host, const std::string& user,
     }
 }
 bool DatabaseHandler::getUserPassword(const std::string& username,std::string& passwordWaited) {
-    std::lock_guard<std::mutex> lock(mtx_);
-    if (!conn_) {
-        std::cerr << "[Database] 未初始化连接" << std::endl;
-        return false;
-    }
     try {
-        sql::PreparedStatement* pstmt = conn_->prepareStatement(
+        sql::Connection* conn = getThreadLocalConnection();
+        if(!conn){
+            std::cerr << "[Database] 未初始化连接" << std::endl;
+            return false;
+        }
+        sql::PreparedStatement* pstmt = conn->prepareStatement(
             "SELECT password FROM users WHERE name = ?"
         );
         pstmt->setString(1, username);
@@ -58,13 +58,13 @@ bool DatabaseHandler::getUserPassword(const std::string& username,std::string& p
 }
 bool DatabaseHandler::registerUser(const std::string& username, const std::string& password,
     int currentRoomId){
-    std::lock_guard<std::mutex> lock(mtx_);
-    if (!conn_) {
-        std::cerr << "[Database] 未初始化连接" << std::endl;
-        return false;
-    }
-    try {
-        sql::PreparedStatement* pstmt = conn_->prepareStatement(
+        try {
+            sql::Connection* conn = getThreadLocalConnection();
+            if (!conn) {
+                std::cerr << "[Database] 未初始化连接" << std::endl;
+                return false;
+            }
+            sql::PreparedStatement* pstmt = conn->prepareStatement(
             "INSERT INTO users (name, password, current_room_id) VALUES (?, ?, ?)"
         );
         pstmt->setString(1, username);
@@ -80,15 +80,18 @@ bool DatabaseHandler::registerUser(const std::string& username, const std::strin
 }
 Client DatabaseHandler::findUserByName(const std::string& username) {
     Client client;
-    
     // 极其重要：显式设置默认值为 -1，防止返回未初始化的垃圾值
     client.uid = -1;
     client.current_room_id = -1;
     client.name = "";
     client.password = "";
-
+    
     try {
-        sql::Connection* conn = getConnection();
+        sql::Connection* conn = getThreadLocalConnection();
+        if (!conn) {
+        std::cerr << "Database connection is null!" << std::endl;
+        return Client{};
+        }
         std::unique_ptr<sql::PreparedStatement> pstmt(
             conn->prepareStatement("SELECT uid, name, password, current_room_id FROM users WHERE name = ?")
         );
@@ -116,15 +119,16 @@ sql::Connection* DatabaseHandler::getConnection() {
 
 //   根据用户名查询 UID  
 int DatabaseHandler::getUidByName(const std::string& username) {
-    std::lock_guard<std::mutex> lock(mtx_);  // 加锁，和你的其他函数保持一致
-    if (!conn_) {
-        std::cerr << "[Database] 未初始化连接" << std::endl;
-        return -1;
-    }
 
+    
     try {
+        sql::Connection* conn = getThreadLocalConnection();
+        if (!conn) {
+            std::cerr << "[Database] 未初始化连接" << std::endl;
+            return -1;
+        }
         std::unique_ptr<sql::PreparedStatement> pstmt(
-            conn_->prepareStatement("SELECT uid FROM users WHERE name = ?")
+            conn->prepareStatement("SELECT uid FROM users WHERE name = ?")
         );
         pstmt->setString(1, username);
         std::unique_ptr<sql::ResultSet> res(pstmt->executeQuery());
@@ -142,13 +146,13 @@ int DatabaseHandler::getUidByName(const std::string& username) {
 }
 
 bool DatabaseHandler::updateUserRoom(int uid, int roomId) {
-    std::lock_guard<std::mutex> lock(mtx_);   // 线程安全
-    if (!conn_) {
-        std::cerr << "[Database] 未初始化连接" << std::endl;
-        return false;
-    }
     try {
-        sql::PreparedStatement* pstmt = conn_->prepareStatement(
+        sql::Connection* conn = getThreadLocalConnection();
+        if (!conn) {
+            std::cerr << "[Database] 未初始化连接" << std::endl;
+            return false;
+        }
+        sql::PreparedStatement* pstmt = conn->prepareStatement(
             "UPDATE users SET current_room_id = ? WHERE uid = ?"
         );
         pstmt->setInt(1, roomId);
@@ -173,16 +177,16 @@ bool DatabaseHandler::loadRoomForInit(int roomId,
                                       bool& outLocked, 
                                       std::string& outPassword,
                                       std::set<int>& outAdmins) {
-    std::lock_guard<std::mutex> lock(mtx_);
-    if (!conn_) {
-        std::cerr << "[Database] 未初始化连接" << std::endl;
-        return false;
-    }
-
-    try {
+                                          
+        try {
+        sql::Connection* conn = getThreadLocalConnection();
+        if (!conn) {
+            std::cerr << "[Database] 未初始化连接" << std::endl;
+            return false;
+        }
         // 1. 查询房间主表 
         std::unique_ptr<sql::PreparedStatement> pstmt(
-            conn_->prepareStatement("SELECT name, owner_uid, locked, password FROM rooms WHERE id = ?")
+            conn->prepareStatement("SELECT name, owner_uid, locked, password FROM rooms WHERE id = ?")
         );
         pstmt->setInt(1, roomId);
         std::unique_ptr<sql::ResultSet> res(pstmt->executeQuery());
@@ -200,7 +204,7 @@ bool DatabaseHandler::loadRoomForInit(int roomId,
 
         // 2. 查询管理员列表 
         outAdmins.clear();
-        pstmt.reset(conn_->prepareStatement("SELECT user_id FROM room_admins WHERE room_id = ?"));
+        pstmt.reset(conn->prepareStatement("SELECT user_id FROM room_admins WHERE room_id = ?"));
         pstmt->setInt(1, roomId);
         res.reset(pstmt->executeQuery());
         while (res->next()) {
@@ -217,15 +221,15 @@ bool DatabaseHandler::loadRoomForInit(int roomId,
 
 // 更新房主 
 bool DatabaseHandler::updateRoomOwner(int roomId, int newOwnerUid) {
-    std::lock_guard<std::mutex> lock(mtx_);
-    if (!conn_) {
-        std::cerr << "[Database] 未初始化连接" << std::endl;
-        return false;
-    }
-
+    
     try {
+        sql::Connection* conn = getThreadLocalConnection();
+        if (!conn) {
+            std::cerr << "[Database] 未初始化连接" << std::endl;
+            return false;
+        }
         std::unique_ptr<sql::PreparedStatement> pstmt(
-            conn_->prepareStatement("UPDATE rooms SET owner_uid = ? WHERE id = ?")
+            conn->prepareStatement("UPDATE rooms SET owner_uid = ? WHERE id = ?")
         );
         pstmt->setInt(1, newOwnerUid);
         pstmt->setInt(2, roomId);
@@ -239,16 +243,17 @@ bool DatabaseHandler::updateRoomOwner(int roomId, int newOwnerUid) {
 
 // 添加管理员 
 bool DatabaseHandler::addAdmin(int roomId, int uid) {
-    std::lock_guard<std::mutex> lock(mtx_);
-    if (!conn_) {
-        std::cerr << "[Database] 未初始化连接" << std::endl;
-        return false;
-    }
-
+    
     try {
+        sql::Connection* conn = getThreadLocalConnection();
+
+        if (!conn) {
+            std::cerr << "[Database] 未初始化连接" << std::endl;
+            return false;
+        }
         // 使用 INSERT IGNORE：如果已存在则忽略，不报错
         std::unique_ptr<sql::PreparedStatement> pstmt(
-            conn_->prepareStatement("INSERT IGNORE INTO room_admins (room_id, user_id) VALUES (?, ?)")
+            conn->prepareStatement("INSERT IGNORE INTO room_admins (room_id, user_id) VALUES (?, ?)")
         );
         pstmt->setInt(1, roomId);
         pstmt->setInt(2, uid);
@@ -781,4 +786,18 @@ int DatabaseHandler::getUserCurrentRoom(int uid) {
         return -1;
     }
 }
-
+sql::Connection* DatabaseHandler::getThreadLocalConnection() {
+    thread_local std::unique_ptr<sql::Connection> conn;
+    if (!conn) {
+        try {
+            sql::mysql::MySQL_Driver* driver = sql::mysql::get_mysql_driver_instance();
+            conn = std::unique_ptr<sql::Connection>(driver->connect("tcp://127.0.0.1:3306", "chatuser", "123456"));
+            conn->setSchema("chatroom");
+            conn->setClientOption("characterSetResults", "utf8mb4");
+        } catch (const sql::SQLException& e) {
+            std::cerr << "Thread-local DB connection failed: " << e.what() << std::endl;
+            conn = nullptr;
+        }
+    }
+    return conn.get();
+}

@@ -7,6 +7,8 @@
 #include <cppconn/prepared_statement.h>
 #include <cppconn/resultset.h>
 #include <cppconn/exception.h>
+#include <memory>
+
 class DatabaseHandler {
 public:
     DatabaseHandler()=default;
@@ -73,4 +75,5 @@ public:
 private:
     sql::Connection*conn_{nullptr};
     std::mutex mtx_;
+    sql::Connection* getThreadLocalConnection();
 };

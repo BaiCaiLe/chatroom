@@ -15,6 +15,7 @@
 #include <errno.h>
 #include "database_manager.h"
 #include "threadpool.h"
+#include "serialized_executor.h"
 void handle_error(int val, const char *msg) ;
 
 void signal_handler(int sig);
