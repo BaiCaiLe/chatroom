@@ -22,6 +22,11 @@ extern std::unordered_map<int, Connection> fd_to_connections; // fd -> Connectio
 extern std::unordered_map<int, Connection*> uid_to_connections;// uid -> Connection
 extern std::queue <int> closed_fds; // 关闭的 fd 队列
 extern std::mutex close_mtx; // 关闭队列的互斥锁
+
+// rooms 容器锁：保护房间的增删操作
+extern std::shared_mutex rooms_mtx;
+// roomNameToId 容器锁：保护房间名的增删操作
+extern std::shared_mutex roomNameToId_mtx;
 extern const int defaultRoomId;                 // 大厅ID = 0
 extern int client_uid;
 extern int client_count;

@@ -15,6 +15,8 @@
 #include <set>
 #include <cctype>
 #include <ctime>
+#include <mutex>
+#include <shared_mutex>
 #define BUFFER_SIZE 1024
 #define MAX_CLIENTS 100
 enum SessionPhase{
@@ -60,6 +62,7 @@ struct RoomSession{
     std::string password;
     std::string name ;
     std::string topic;
+    mutable std::shared_mutex mtx;  // 房间内所有操作的锁
 };
 // 加入房间的结果状态
 enum class JoinRoomResult {
