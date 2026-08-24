@@ -17,6 +17,7 @@
 #include <ctime>
 #include <mutex>
 #include <shared_mutex>
+#include <atomic>
 #define BUFFER_SIZE 1024
 #define MAX_CLIENTS 100
 enum SessionPhase{
@@ -48,10 +49,11 @@ struct Connection{
     int fd;
     int uid;
     int current_room_id;
-    std::string recv_buffer;
+    std::string recv_buffer; //缓冲区
     SessionPhase phase=PHASE_AUTH;
     time_t last_ping;
-    bool pending_close = false; // 连接是否待关闭
+    std::atomic<bool> pending_close{false}; // 连接是否待关闭（worker 写 / 主循环读，需原子）
+    std::mutex send_mtx;        // 发送锁：多线程写同一 fd 时串行，防止消息交错
 };
 struct RoomSession{
     int id;

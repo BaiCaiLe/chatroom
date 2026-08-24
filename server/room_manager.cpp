@@ -1,8 +1,10 @@
 #include "room_manager.h"
 #include "globals.h"
 #include "client_manager.h"
+#include "net_send.h"
 #include <cstdio>
 #include <fstream>
+#include <vector>
 #include "json.hpp"
 #include <iostream>
 #include "database_manager.h"
@@ -64,16 +66,65 @@ int create_room(const std::string& name, int owner_uid) {
 }
 
 // ============================================================
+// 幂等复活：把休眠房间从数据库加载回内存
+// 已在内存 → 直接 true；数据库里也没有 → false
+// 多线程可能同时复活同一房间：独占锁内复查保证只插入一次
+// 锁序：rooms_mtx(独占) → roomNameToId_mtx(独占)，与 create_room 一致
+// ============================================================
+bool revive_room_from_db(int room_id) {
+    // 快速路径：已在内存
+    {
+        std::shared_lock<std::shared_mutex> rooms_lock(rooms_mtx);
+        if (rooms.find(room_id) != rooms.end()) return true;
+    }
+
+    // 从数据库加载（DB 调用在锁外，不持锁做慢操作）
+    RoomSession session;
+    session.id = room_id;
+    std::set<int> admins;
+    if (!DatabaseHandler::getInstance().loadRoomForInit(room_id,
+            session.name, session.topic, session.owner_uid,
+            session.locked, session.password, admins)) {
+        return false;   // 数据库里也没有
+    }
+    session.admins_uid = admins;
+
+    // 独占锁插入，插入前复查（别的线程可能已抢先复活）
+    {
+        std::unique_lock<std::shared_mutex> rooms_lock(rooms_mtx);
+        if (rooms.find(room_id) != rooms.end()) return true;
+        // RoomSession 含 mutex 不可赋值，逐字段写入
+        RoomSession& slot = rooms[room_id];
+        slot.id = room_id;
+        slot.name = session.name;
+        slot.topic = session.topic;
+        slot.owner_uid = session.owner_uid;
+        slot.locked = session.locked;
+        slot.password = session.password;
+        slot.admins_uid = std::move(session.admins_uid);
+        std::unique_lock<std::shared_mutex> name_lock(roomNameToId_mtx);
+        roomNameToId[session.name] = room_id;
+    }
+    std::cout << "房间 " << room_id << " 已从数据库复活" << std::endl;
+    return true;
+}
+
+// ============================================================
 // 加入房间
 // ============================================================
 JoinRoomResult join_room(int client_idx, const std::string& room_name, const std::string& password) {
-    // Step 1：查房间名（读 roomNameToId）
-    int room_id;
+    // Step 1：查房间名——先查内存，查不到再查数据库（支持休眠房间复活）
+    int room_id = -1;
     {
         std::shared_lock<std::shared_mutex> name_lock(roomNameToId_mtx);
         auto it = roomNameToId.find(room_name);
-        if (it == roomNameToId.end()) return JoinRoomResult::ROOM_NOT_FOUND;
-        room_id = it->second;
+        if (it != roomNameToId.end()) room_id = it->second;
+    }
+    if (room_id == -1) {
+        room_id = DatabaseHandler::getInstance().getRoomIdByName(room_name);
+        if (room_id == -1) return JoinRoomResult::ROOM_NOT_FOUND;
+        // 休眠房间：先复活，后续统一走内存路径
+        if (!revive_room_from_db(room_id)) return JoinRoomResult::ROOM_NOT_FOUND;
     }
 
     // Step 2：检查房间状态（读锁保护 rooms 容器 + 读锁保护房间内部）
@@ -95,7 +146,7 @@ JoinRoomResult join_room(int client_idx, const std::string& room_name, const std
     }
 
     // Step 4：执行迁移（旧房间erase + 新房间insert）
-    int old_room_id = uid_to_connections[client_idx]->current_room_id;
+    int old_room_id = get_current_room_id(client_idx);
     int new_room_id = room_id;
 
     // 数据库原子迁移（thread_local 连接，线程安全）
@@ -105,26 +156,61 @@ JoinRoomResult join_room(int client_idx, const std::string& room_name, const std
         return JoinRoomResult::FAILED_TO_MOVE;
     }
 
-    // 内存修改：同时锁住旧房间和新房间（按 id 顺序加锁防死锁）
-    int first_id = std::min(old_room_id, new_room_id);
-    int second_id = std::max(old_room_id, new_room_id);
-    std::shared_lock<std::shared_mutex> first_rooms_lock(rooms_mtx);
-    std::shared_lock<std::shared_mutex> first_room_lock(rooms[first_id].mtx);
-    std::shared_lock<std::shared_mutex> second_rooms_lock(rooms_mtx);
-    std::shared_lock<std::shared_mutex> second_room_lock(rooms[second_id].mtx);
+    // 内存修改：用 find() 核实房间存在（operator[] 在 key 不存在时会隐式插入，
+    // 共享锁下就是容器写入，造成数据竞争）。最多重试两次：
+    // 若新房间在窗口期被解散，复活后重试（DB 已是事实来源）
+    bool updated = false;
+    for (int attempt = 0; attempt < 2 && !updated; ++attempt) {
+        std::shared_lock<std::shared_mutex> rooms_lock(rooms_mtx);
+        auto old_it = rooms.find(old_room_id);
+        auto new_it = rooms.find(new_room_id);
+        if (old_it != rooms.end() && new_it != rooms.end()) {
+            // 按 id 升序拿两把房间锁防死锁；成员集合是写操作，必须独占
+            RoomSession* first = (old_room_id <= new_room_id) ? &old_it->second : &new_it->second;
+            RoomSession* second = (old_room_id <= new_room_id) ? &new_it->second : &old_it->second;
+            std::unique_lock<std::shared_mutex> first_room_lock(first->mtx);
+            std::unique_lock<std::shared_mutex> second_room_lock;
+            if (second != first) {  // 防御：同一房间不能对同一把锁加两次
+                second_room_lock = std::unique_lock<std::shared_mutex>(second->mtx);
+            }
+            old_it->second.online_members_uid.erase(client_idx);
+            new_it->second.online_members_uid.insert(client_idx);
+            updated = true;
+        } else {
+            rooms_lock.unlock();
+            // 窗口期竞态：新房间刚被解散，复活后重试
+            if (!revive_room_from_db(new_room_id)) break;
+        }
+    }
+    if (!updated) {
+        // 极罕见：复活也失败。内存不更新，用户位置以 DB 为准，下次登录自愈
+        std::cerr << "警告：join 迁移内存与 DB 不一致（房间 " << new_room_id << "）" << std::endl;
+    }
 
-    rooms[old_room_id].online_members_uid.erase(client_idx);
-    uid_to_connections[client_idx]->current_room_id = new_room_id;
-    rooms[new_room_id].online_members_uid.insert(client_idx);
+    {
+        // P0：uid_to_connections 的写入加连接表独占锁
+        std::unique_lock<std::shared_mutex> map_lock(conn_map_mtx);
+        auto it = uid_to_connections.find(client_idx);
+        if (it != uid_to_connections.end() && it->second != nullptr) {
+            it->second->current_room_id = new_room_id;
+        }
+    }
 
     std::cout << "客户端的uid是" << client_idx
-              << ",他的fd对connection的房间是" << fd_to_connections[uid_to_fd[client_idx]].current_room_id
-              << ",uid对connection的房间是" << uid_to_connections[client_idx]->current_room_id << '\n';
-    std::cout << "房间的id是" << new_room_id
-              << ",房间的名字是" << rooms[new_room_id].name
-              << ",房间的主题是" << rooms[new_room_id].topic
-              << ",房间的锁定状态是" << rooms[new_room_id].locked
-              << ",房间的密码是" << rooms[new_room_id].password << '\n';
+              << ",迁移后所在房间是" << get_current_room_id(client_idx) << '\n';
+    // 调试信息：锁内读快照再打印（原写法裸读房间字段，属数据竞争）
+    {
+        std::shared_lock<std::shared_mutex> rooms_lock(rooms_mtx);
+        auto it = rooms.find(new_room_id);
+        if (it != rooms.end()) {
+            std::shared_lock<std::shared_mutex> room_lock(it->second.mtx);
+            std::cout << "房间的id是" << new_room_id
+                      << ",房间的名字是" << it->second.name
+                      << ",房间的主题是" << it->second.topic
+                      << ",房间的锁定状态是" << it->second.locked
+                      << ",房间的密码是" << it->second.password << '\n';
+        }
+    }
 
     return JoinRoomResult::SUCCESS;
 }
@@ -139,7 +225,7 @@ void leave_room_passive(int client_idx) {
         return;
     }
 
-    std::cout << uid_to_name[client_idx] << "被踢出房间" << '\n';
+    std::cout << get_name_of(client_idx) << "被踢出房间" << '\n';
 
     bool db_ok = DatabaseHandler::getInstance().moveUserToRoom(client_idx, old_room_id, defaultRoomId);
     if (!db_ok) {
@@ -148,28 +234,39 @@ void leave_room_passive(int client_idx) {
     }
 
     // 内存修改：旧房间erase + 大厅insert（按 id 顺序防死锁）
+    // P0 修正：容器锁只拿一次；房间锁改独占；锁作用域提前结束，
+    // 禁止在持房间锁时调 is_room_admin / broadcast_to_room（会重入房间锁自死锁）
     int first_id = std::min(old_room_id, defaultRoomId);
     int second_id = std::max(old_room_id, defaultRoomId);
-    std::shared_lock<std::shared_mutex> first_rooms_lock(rooms_mtx);
-    std::shared_lock<std::shared_mutex> first_room_lock(rooms[first_id].mtx);
-    std::shared_lock<std::shared_mutex> second_rooms_lock(rooms_mtx);
-    std::shared_lock<std::shared_mutex> second_room_lock(rooms[second_id].mtx);
+    {
+        std::shared_lock<std::shared_mutex> rooms_lock(rooms_mtx);
+        std::unique_lock<std::shared_mutex> first_room_lock(rooms[first_id].mtx);
+        std::unique_lock<std::shared_mutex> second_room_lock;
+        if (second_id != first_id) {
+            second_room_lock = std::unique_lock<std::shared_mutex>(rooms[second_id].mtx);
+        }
 
-    rooms[old_room_id].online_members_uid.erase(client_idx);
-    if (is_room_admin(old_room_id, client_idx)) {
+        rooms[old_room_id].online_members_uid.erase(client_idx);
+        // 已持房间独占锁，不能再调 is_room_admin（内部重复加锁会死锁）；
+        // erase 对不存在的元素是安全的无操作，直接删即可
         rooms[old_room_id].admins_uid.erase(client_idx);
+        rooms[defaultRoomId].online_members_uid.insert(client_idx);
     }
 
-    auto it = uid_to_connections.find(client_idx);
-    if (it == uid_to_connections.end()) return;
+    if (!conn_exists(client_idx)) return;
 
-    uid_to_connections[client_idx]->current_room_id = defaultRoomId;
-    rooms[defaultRoomId].online_members_uid.insert(client_idx);
+    {
+        std::unique_lock<std::shared_mutex> map_lock(conn_map_mtx);
+        auto it = uid_to_connections.find(client_idx);
+        if (it != uid_to_connections.end() && it->second != nullptr) {
+            it->second->current_room_id = defaultRoomId;
+        }
+    }
 
-    std::string join_msg = ">>> " + uid_to_name[client_idx] + " 加入了大厅 <<<\n";
+    std::string join_msg = ">>> " + get_name_of(client_idx) + " 加入了大厅 <<<\n";
     broadcast_to_room(defaultRoomId, join_msg, client_idx);
 
-    std::string leave_msg = ">>> " + uid_to_name[client_idx] + " 被踢出聊天室 <<<\n";
+    std::string leave_msg = ">>> " + get_name_of(client_idx) + " 被踢出聊天室 <<<\n";
     // ★ Bug 修复：原代码传了 bool (is_leave_success)，运行时传的是 bool 转为指针值，崩溃
     broadcast_to_room(old_room_id, leave_msg, -1);
 }
@@ -178,15 +275,15 @@ void leave_room_passive(int client_idx) {
 // 主动离开
 // ============================================================
 void leave_room_initiative(int client_idx) {
-    std::cout << uid_to_name[client_idx] << "想主动离开" << '\n';
+    std::cout << get_name_of(client_idx) << "想主动离开" << '\n';
 
-    if (uid_to_connections[client_idx]->current_room_id == defaultRoomId) {
+    if (get_current_room_id(client_idx) == defaultRoomId) {
         std::string leave_msg = ">>> 大厅禁止离开 <<<\n";
-        send_to_client(uid_to_fd[client_idx], leave_msg);
+        post_to_uid(client_idx, leave_msg);
         return;
     }
 
-    int room_id = uid_to_connections[client_idx]->current_room_id;
+    int room_id = get_current_room_id(client_idx);
     int member_count = DatabaseHandler::getInstance().countRoomMembers(room_id);
     std::cout << "房间人数是" << member_count;
 
@@ -197,50 +294,69 @@ void leave_room_initiative(int client_idx) {
 
     if (is_room_owner(room_id, client_idx) && member_count > 1) {
         std::string leave_msg = ">>> 房主禁止离开房间，请使用命令转移房主,或者选择解散房间 <<<\n";
-        send_to_client(uid_to_fd[client_idx], leave_msg);
+        post_to_uid(client_idx, leave_msg);
         return;
     }
 
     // 执行迁移
     bool db_ok = DatabaseHandler::getInstance().moveUserToRoom(client_idx, room_id, defaultRoomId);
-    uid_to_connections[client_idx]->current_room_id = defaultRoomId;
+    {
+        std::unique_lock<std::shared_mutex> map_lock(conn_map_mtx);
+        auto it = uid_to_connections.find(client_idx);
+        if (it != uid_to_connections.end() && it->second != nullptr) {
+            it->second->current_room_id = defaultRoomId;
+        }
+    }
 
     // 内存修改：旧房间erase + 大厅insert（按 id 顺序防死锁）
+    // P0 修正：容器锁只拿一次；房间锁改独占；锁作用域提前结束，
+    // 禁止在持房间锁时调 is_room_admin / broadcast_to_room（会重入房间锁自死锁）
     int first_id = std::min(room_id, defaultRoomId);
     int second_id = std::max(room_id, defaultRoomId);
-    std::shared_lock<std::shared_mutex> first_rooms_lock(rooms_mtx);
-    std::shared_lock<std::shared_mutex> first_room_lock(rooms[first_id].mtx);
-    std::shared_lock<std::shared_mutex> second_rooms_lock(rooms_mtx);
-    std::shared_lock<std::shared_mutex> second_room_lock(rooms[second_id].mtx);
+    {
+        std::shared_lock<std::shared_mutex> rooms_lock(rooms_mtx);
+        std::unique_lock<std::shared_mutex> first_room_lock(rooms[first_id].mtx);
+        std::unique_lock<std::shared_mutex> second_room_lock;
+        if (second_id != first_id) {
+            second_room_lock = std::unique_lock<std::shared_mutex>(rooms[second_id].mtx);
+        }
 
-    rooms[room_id].online_members_uid.erase(client_idx);
-    if (is_room_admin(room_id, client_idx)) {
+        rooms[room_id].online_members_uid.erase(client_idx);
+        // 已持房间独占锁，不能再调 is_room_admin；erase 本身对不存在元素安全
         rooms[room_id].admins_uid.erase(client_idx);
+        rooms[defaultRoomId].online_members_uid.insert(client_idx);
     }
-    rooms[defaultRoomId].online_members_uid.insert(client_idx);
 
-    std::string join_msg = ">>> " + uid_to_name[client_idx] + " 加入了大厅 <<<\n";
+    std::string join_msg = ">>> " + get_name_of(client_idx) + " 加入了大厅 <<<\n";
     broadcast_to_room(defaultRoomId, join_msg, client_idx);
 
-    std::string leave_msg = ">>> " + uid_to_name[client_idx] + " 离开了聊天室 <<<\n";
+    std::string leave_msg = ">>> " + get_name_of(client_idx) + " 离开了聊天室 <<<\n";
     // ★ Bug 修复：原代码传了 bool (is_leave_success)，运行时传的是 bool 转为指针值，崩溃
     broadcast_to_room(room_id, leave_msg, -1);
 }
 
 // ============================================================
-// 广播消息（读操作）
+// 广播消息
+// P0 重构：锁内只拷贝成员 uid 列表，放锁后再逐个发送。
+//   1. 慢速接收者的网络 I/O 不再压着房间锁，不阻塞其他房间操作；
+//   2. 实际写入走 post_to_uid（连接表共享锁 + 连接级发送锁），
+//      多个广播线程同时写给同一接收者也不会交错。
 // ============================================================
 void broadcast_to_room(int room_id, const std::string& msg, int exclude_uid) {
-    std::shared_lock<std::shared_mutex> rooms_lock(rooms_mtx);
-    auto it = rooms.find(room_id);
-    if (it == rooms.end()) return;
+    std::vector<int> members;
+    {
+        std::shared_lock<std::shared_mutex> rooms_lock(rooms_mtx);
+        auto it = rooms.find(room_id);
+        if (it == rooms.end()) return;
 
-    std::shared_lock<std::shared_mutex> room_lock(it->second.mtx);
-    for (int member_uid : it->second.online_members_uid) {
+        std::shared_lock<std::shared_mutex> room_lock(it->second.mtx);
+        members.assign(it->second.online_members_uid.begin(),
+                       it->second.online_members_uid.end());
+    }
+
+    for (int member_uid : members) {
         if (member_uid == exclude_uid) continue;
-        auto it_fd = uid_to_fd.find(member_uid);
-        if (it_fd == uid_to_fd.end()) continue;
-        send(it_fd->second, msg.c_str(), msg.size(), 0);
+        post_to_uid(member_uid, msg);
     }
 }
 
@@ -256,8 +372,9 @@ std::string get_room_member_list(int room_id) {
     std::string result = ">>> 成员列表 <<<\n";
     result += "在线成员\n";
     for (int uid : it->second.online_members_uid) {
-        result += uid_to_name[uid] + "\n";
-        std::cout << "uid是" << uid << ',' << "uid_to_name[uid]是" << uid_to_name[uid] << '\n';
+        std::string name = get_name_of(uid);
+        result += name + "\n";
+        std::cout << "uid是" << uid << ',' << "用户名是" << name << '\n';
     }
 
     std::vector<std::string> all_members;
@@ -266,7 +383,7 @@ std::string get_room_member_list(int room_id) {
     for (const auto& name : all_members) {
         result += name + '\n';
     }
-    result += "房主是" + uid_to_name[it->second.owner_uid] + '\n';
+    result += "房主是" + get_name_of(it->second.owner_uid) + '\n';
     return result;
 }
 

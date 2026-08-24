@@ -3,6 +3,7 @@
 #include "client_manager.h"
 #include "room_manager.h"
 #include "command_handler.h"
+#include "net_send.h"
 #include <sys/epoll.h>
 #include <arpa/inet.h>
 #include "json.hpp"

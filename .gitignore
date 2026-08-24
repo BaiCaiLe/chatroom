@@ -1,29 +1,20 @@
 # IDE 配置
 .vscode/
 .idea/
-
-# 编译生成目录
-build/
-cmake-build-debug/
-cmake-build-release/
-bin/
-obj/
-
-# 临时文件
 *.swp
-*.tmp
+*.swo
 *~
-*.log
-*.bak
 
-# 运行时二进制文件（可执行文件）
+# 编译生成的可执行文件（保留源码编译出来的，忽略最终二进制）
 chat_server
+chat_server_tsan
 client
+client.exe
 *.exe
 *.out
 *.app
 
-# 对象文件与库
+# 对象文件（编译中间产物）
 *.o
 *.obj
 *.a
@@ -32,19 +23,35 @@ client
 *.dll
 *.so.*
 
-# CMake 生成文件
-CMakeFiles/
-CMakeCache.txt
-cmake_install.cmake
-Makefile
-install_manifest.txt
-compile_commands.json
-
-# 调试信息文件
+# 调试符号和测试输出
 *.pdb
 *.ilk
 *.dwo
+*.log
+*.bak
+*.tmp
 
-# 测试输出
+# CMake 相关（如果你用 CMake）
+build/
+cmake-build-debug/
+cmake-build-release/
+bin/
+obj/
+CMakeFiles/
+CMakeCache.txt
+cmake_install.cmake
+install_manifest.txt
+compile_commands.json
+
+# 测试生成的数据或临时文件
 Testing/
 .cache/
+cleanup_test_data.sql  # 如果是测试生成的，可以忽略，但如果是手写的源码则保留
+*.db
+*.sqlite
+
+# Python 缓存（你的 smoke_test 脚本可能产生）
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/

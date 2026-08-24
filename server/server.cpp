@@ -13,11 +13,15 @@ void handle_error(int val, const char *msg) {
     }
 }
 
+// self-pipe：信号处理函数里只允许调异步信号安全函数（write 是），
+// 写一字节唤醒 epoll，实际退出工作交给主循环做（修复 TSan signal-unsafe 报警）
+static int sig_pipe[2] = {-1, -1};
+
 void signal_handler(int sig) {
-    if (sig == SIGINT || sig == SIGTERM) {
-        std::cout << "\n[系统] 收到退出信号，保存状态..." << std::endl;
-        save_users();
-        exit(0);
+    (void)sig;
+    if (sig_pipe[1] >= 0) {
+        ssize_t r = write(sig_pipe[1], "x", 1);
+        (void)r;
     }
 }
 
@@ -28,45 +32,99 @@ void set_nonblocking(int fd) {
     }
 }
 
+// 清理连接（只由主线程调用，或 worker 通过 push_to_close_queue 间接触发）
+//
+// P0 锁设计（关键）：
+//   1. 先从连接表【共享锁】里读出 uid / room_id 快照；
+//   2. 再处理房间成员移除（rooms 锁体系，与原有规则一致）；
+//   3. 最后持 conn_map_mtx【独占锁】执行 erase + close。
+//      独占锁必须等所有在途发送（持共享锁）完成才能拿到，
+//      因此绝不会出现"别的线程还在 send，这里已经 close"的竞态。
 void cleanup_connection(int fd) {
-    auto it = fd_to_connections.find(fd);
-    if (it == fd_to_connections.end()) return;
+    int uid = -1;
+    int room_id = -1;
+    {
+        std::shared_lock<std::shared_mutex> map_lock(conn_map_mtx);
+        auto it = fd_to_connections.find(fd);
+        if (it == fd_to_connections.end() || !it->second) return;
+        uid = it->second->uid;
+        room_id = it->second->current_room_id;
+    }
 
-    int uid = it->second.uid;
-    int room_id = it->second.current_room_id;
+    // 顶替检查：本 fd 的清理可能因 push_to_close_queue 延迟执行（如重复登录踢旧连接），
+    // 此时同一 uid 的新连接可能已注册。若 uid 当前对应的 fd 已不是本 fd，
+    // 则跳过房间成员移除与 DB 保存（新连接已重建这些状态），只删本 fd 自己的记录
+    bool superseded = false;
+    if (uid != -1) {
+        std::shared_lock<std::shared_mutex> map_lock(conn_map_mtx);
+        auto it = uid_to_fd.find(uid);
+        superseded = (it != uid_to_fd.end() && it->second != fd);
+    }
 
-    // 从所有房间的在线成员中移除（按 id 顺序加锁）
-    if (room_id >= 0) {
+    // 从所在房间的在线成员中移除（补上 rooms_mtx 独占锁：原代码此处裸操作容器）
+    if (!superseded && room_id >= 0) {
+        // 临界区前再复查一次顶替状态，尽量压缩窗口期：
+        // 若新连接已注册并重新进房，就不该把 uid 从房间移除
+        {
+            std::shared_lock<std::shared_mutex> map_lock(conn_map_mtx);
+            auto it = uid_to_fd.find(uid);
+            superseded = (it != uid_to_fd.end() && it->second != fd);
+        }
+    }
+    if (!superseded && room_id >= 0) {
+        std::unique_lock<std::shared_mutex> rooms_lock(rooms_mtx);
         auto rooms_it = rooms.find(room_id);
         if (rooms_it != rooms.end()) {
-            // 如果要删除房间，锁住两个容器
+            std::unique_lock<std::shared_mutex> room_lock(rooms_it->second.mtx);
             if (rooms_it->second.online_members_uid.find(uid) != rooms_it->second.online_members_uid.end()) {
                 rooms_it->second.online_members_uid.erase(uid);
                 if (rooms_it->second.online_members_uid.empty() && room_id != defaultRoomId) {
-                    // 房间空了，删除（双容器写锁）
-                    std::unique_lock<std::shared_mutex> rooms_lock(rooms_mtx);
+                    // 房间空了，解散（同时从房间名表删除）。
+                    // 关键：erase 会销毁 RoomSession（含其 mutex），
+                    // 必须先显式放掉房间锁，否则解锁时碰已释放内存（TSan UAF）
+                    room_lock.unlock();
                     std::unique_lock<std::shared_mutex> name_lock(roomNameToId_mtx);
                     auto name_it = roomNameToId.find(rooms_it->second.name);
                     if (name_it != roomNameToId.end()) roomNameToId.erase(name_it);
                     rooms.erase(room_id);
-                    std::cout << "房间 " << room_id << " 已解散" << std::endl;
-                    // room_id 已失效，后面的 room_id 操作要小心
+                    std::cout << "房间 " << room_id << " 不占用内存" << std::endl;
                 }
             }
         }
     }
 
-    if (uid != -1) {
-        DatabaseHandler::getInstance().updateUserRoom(uid, uid_to_connections[uid]->current_room_id);
-        uid_to_fd.erase(uid);
-        fd_to_uid.erase(fd);
-        for (auto &room_pair : rooms) {
-            room_pair.second.online_members_uid.erase(uid);
-        }
+    if (!superseded && uid != -1) {
+        // 保存用户房间位置（在拿独占锁之前做 DB 调用，避免独占锁内阻塞 I/O）
+        DatabaseHandler::getInstance().updateUserRoom(uid, room_id);
     }
 
-    fd_to_connections.erase(fd);
-    uid_to_connections.erase(uid);
+    {
+        std::unique_lock<std::shared_mutex> map_lock(conn_map_mtx);
+        fd_to_uid.erase(fd);
+        fd_to_connections.erase(fd);
+        if (uid != -1) {
+            // uid 键的记录先核对归属再删：若已被同 uid 新连接顶替则保留。
+            // 注意：核对必须在当前临界区内做（之前在外层快照式检查存在窗口期，
+            // 窗口内新连接刚注册就被这里误删 → 悬垂指针 heap-use-after-free）
+            bool still_mine = false;
+            auto uid_it = uid_to_fd.find(uid);
+            if (uid_it != uid_to_fd.end() && uid_it->second == fd) {
+                still_mine = true;
+                uid_to_fd.erase(uid_it);
+            }
+            if (still_mine) {
+                // 与 uid_to_fd 同进退：uid 已不属于本 fd 时，
+                // uid_to_connections 里存的是新连接的指针，绝不能删。
+                // shared_ptr 化后：erase 只减引用计数，在途任务持拷贝保活
+                auto conn_it = uid_to_connections.find(uid);
+                if (conn_it != uid_to_connections.end()) {
+                    uid_to_connections.erase(conn_it);
+                }
+            }
+        }
+    }
+    // 用户同一时刻只在一个房间，上面的 erase 已覆盖成员移除，
+
     epoll_ctl(epoll_fd, EPOLL_CTL_DEL, fd, NULL);
     close(fd);
     printf("连接 fd=%d 已清理\n", fd);
@@ -112,6 +170,14 @@ int main() {
     ev.data.fd = serverfd;
     handle_error(epoll_ctl(epoll_fd, EPOLL_CTL_ADD, serverfd, &ev), "epoll_ctl ADD server");
 
+    // self-pipe 读端注册进 epoll：收到退出信号时 epoll_wait 立即返回，实现优雅退出
+    handle_error(pipe(sig_pipe), "pipe");
+    set_nonblocking(sig_pipe[0]);
+    set_nonblocking(sig_pipe[1]);
+    ev.events = EPOLLIN;
+    ev.data.fd = sig_pipe[0];
+    handle_error(epoll_ctl(epoll_fd, EPOLL_CTL_ADD, sig_pipe[0], &ev), "epoll_ctl ADD sig_pipe");
+
     init_commands();
 
     if (rooms.empty()) {
@@ -120,11 +186,20 @@ int main() {
 
     struct epoll_event events[MAX_EVENTS];
 
-    while (1) {
-        while (!closed_fds.empty()) {
-            int fd = closed_fds.front();
-            closed_fds.pop();
-            cleanup_connection(fd);
+    bool shutdown_requested = false;
+    while (!shutdown_requested) {
+        // 排空关闭队列：消费端同样必须持 close_mtx（生产端 push 持锁），
+        // 否则队列结构的读写并发就是数据竞争（TSan 报警点）。
+        // 锁内只出队一个，cleanup 在锁外做，不阻塞生产端
+        while (true) {
+            int close_fd = -1;
+            {
+                std::lock_guard<std::mutex> lock(close_mtx);
+                if (closed_fds.empty()) break;
+                close_fd = closed_fds.front();
+                closed_fds.pop();
+            }
+            cleanup_connection(close_fd);
         }
 
         int nfds = epoll_wait(epoll_fd, events, MAX_EVENTS, 1000);
@@ -134,22 +209,39 @@ int main() {
             break;
         }
 
+        // ---------- 心跳超时检测 ----------
+        // P0：先在共享锁内收集超时 fd 快照，放锁后再清理。
+        // 不能在持锁期间调 cleanup_connection：cleanup 要拿独占锁，
+        // 与本线程手里的共享锁互斥，会自死锁。
         time_t now = time(NULL);
-        for (auto it = fd_to_connections.begin(); it != fd_to_connections.end(); ) {
-            Connection &conn = it->second;
-            if (conn.uid != -1 && (now - conn.last_ping) > 30) {
-                printf("UID=%d 心跳超时，断开连接\n", conn.uid);
-                send(it->first, "心跳超时，连接断开\n", 20, 0);
-                int fd = it->first;
-                ++it;
-                cleanup_connection(fd);
-            } else {
-                ++it;
+        std::vector<int> timeout_fds;
+        {
+            std::shared_lock<std::shared_mutex> map_lock(conn_map_mtx);
+            for (auto &pair : fd_to_connections) {
+                if (!pair.second) continue;
+                Connection &conn = *pair.second;
+                if (conn.uid != -1 && (now - conn.last_ping) > 30) {
+                    timeout_fds.push_back(pair.first);
+                }
             }
+        }
+        for (int fd : timeout_fds) {
+            printf("心跳超时，断开连接 fd=%d\n", fd);
+            post_to_fd(fd, "心跳超时，连接断开\n");
+            cleanup_connection(fd);
         }
 
         for (int i = 0; i < nfds; ++i) {
             int fd = events[i].data.fd;
+
+            if (fd == sig_pipe[0]) {
+                // 退出信号：排空管道字节后优雅退出（实际工作在锁外、信号外做）
+                char drain[64];
+                while (read(sig_pipe[0], drain, sizeof(drain)) > 0) {}
+                std::cout << "\n[系统] 收到退出信号，保存状态..." << std::endl;
+                shutdown_requested = true;
+                break;
+            }
 
             if (fd == serverfd) {
                 int client_fd = accept(serverfd, (struct sockaddr*)&client_addr, &client_len);
@@ -158,8 +250,7 @@ int main() {
                     continue;
                 }
                 if (fd_to_connections.size() >= MAX_CLIENTS) {
-                    std::string msg = "聊天室已满，请稍后再试。\n";
-                    send(client_fd, msg.c_str(), msg.size(), 0);
+                    post_to_fd(client_fd, "聊天室已满，请稍后再试。\n");
                     close(client_fd);
                     continue;
                 }
@@ -177,16 +268,22 @@ int main() {
                 continue;
             }
 
-            auto it = fd_to_connections.find(fd);
-            if (it == fd_to_connections.end()) {
-                epoll_ctl(epoll_fd, EPOLL_CTL_DEL, fd, NULL);
-                close(fd);
+            // 锁内拷一份 shared_ptr 保活：后续处理期间即使 cleanup 并发
+            // 把连接从表里 erase，对象也不会被销毁（TSan UAF 修复）
+            std::shared_ptr<Connection> conn;
+            {
+                std::shared_lock<std::shared_mutex> map_lock(conn_map_mtx);
+                auto it = fd_to_connections.find(fd);
+                if (it == fd_to_connections.end()) {
+                    epoll_ctl(epoll_fd, EPOLL_CTL_DEL, fd, NULL);
+                    close(fd);
+                    continue;
+                }
+                conn = it->second;
+            }
+            if (!conn || conn->pending_close) {
                 continue;
             }
-            if (it->second.pending_close) {
-                continue;
-            }
-            Connection &conn = it->second;
 
             char buffer[BUFFER_SIZE];
             int bytes = recv(fd, buffer, sizeof(buffer) - 1, 0);
@@ -197,18 +294,24 @@ int main() {
             }
 
             buffer[bytes] = '\0';
-            conn.recv_buffer.append(buffer, bytes);
-            conn.last_ping = time(NULL);
+            conn->recv_buffer.append(buffer, bytes);
+            conn->last_ping = time(NULL);
 
             size_t pos;
             bool conn_closed = false;
-            while (!conn_closed && (pos = conn.recv_buffer.find('\n')) != std::string::npos) {
-                std::string line = conn.recv_buffer.substr(0, pos);
-                conn.recv_buffer.erase(0, pos + 1);
+            while (!conn_closed && (pos = conn->recv_buffer.find('\n')) != std::string::npos) {
+                std::string line = conn->recv_buffer.substr(0, pos);
+                conn->recv_buffer.erase(0, pos + 1);
                 std::cout << "[收包调试] 当前解析出的原始数据: " << line << std::endl;
                 try {
                     json j = json::parse(line);
-                    int uid = conn.uid;
+                    // P0：uid 在共享锁内读取快照（worker 认证时会写 conn.uid）
+                    int uid;
+                    {
+                        std::shared_lock<std::shared_mutex> map_lock(conn_map_mtx);
+                        auto it2 = fd_to_connections.find(fd);
+                        uid = (it2 != fd_to_connections.end() && it2->second) ? it2->second->uid : -1;
+                    }
                     if (uid == -1) {
                         pool.enqueue(handle_packet, fd, j);
                     } else {
@@ -216,12 +319,13 @@ int main() {
                     }
                 } catch (const std::exception &e) {
                     std::cerr << "JSON 解析错误: " << e.what() << std::endl;
-                    send(fd, "ERR 数据格式错误\n", 20, 0);
+                    post_to_fd(fd, "ERR 数据格式错误\n");
                 }
             }
         }
     }
 
+    executor.shutdown();   // 等在途任务全部完成，再析构（否则 worker 会碰已释放的队列）
     save_users();
     close(serverfd);
     close(epoll_fd);
@@ -229,19 +333,21 @@ int main() {
 }
 
 void save_users() {
+    std::shared_lock<std::shared_mutex> map_lock(conn_map_mtx);
     for (auto &pair : uid_to_connections) {
         int uid = pair.first;
-        Connection *conn = pair.second;
-        DatabaseHandler::getInstance().updateUserRoom(uid, uid_to_connections[uid]->current_room_id);
+        if (!pair.second) continue;
+        DatabaseHandler::getInstance().updateUserRoom(uid, pair.second->current_room_id);
     }
 }
 
 void push_to_close_queue(int fd) {
     std::lock_guard<std::mutex> lock(close_mtx);
 
+    std::shared_lock<std::shared_mutex> map_lock(conn_map_mtx);
     auto it = fd_to_connections.find(fd);
-    if (it != fd_to_connections.end()) {
-        it->second.pending_close = true;
+    if (it != fd_to_connections.end() && it->second) {
+        it->second->pending_close = true;
     }
 
     closed_fds.push(fd);

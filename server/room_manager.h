@@ -10,6 +10,9 @@ void init_default_room();
 // 创建房间（返回房间ID，-1表示失败）
 int create_room(const std::string& name, int owner_uid);
 
+// 幂等复活：把休眠房间从数据库加载回内存（已在内存则直接返回 true，库里也没有返回 false）
+bool revive_room_from_db(int room_id);
+
 // 加入房间（通过房间名），返回 true 成功
 JoinRoomResult join_room(int client_idx, const std::string& room_name,const std::string&password="");
 

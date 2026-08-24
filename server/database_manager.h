@@ -55,6 +55,9 @@ public:
     bool updateRoomTopic(int roomId, const std::string& topic);
     // 创建房间
     int createRoom(const std::string& roomName, int creatorUid);
+    
+    // 根据房间名查房间 ID（找不到返回 -1）
+    int getRoomIdByName(const std::string& roomName);
     //原子操作，用户移动房间
     bool moveUserToRoom(int uid, int fromRoomId, int toRoomId);
     //加载固定成员

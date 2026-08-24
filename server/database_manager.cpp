@@ -472,6 +472,30 @@ int DatabaseHandler::createRoom(const std::string& roomName, int creatorUid) {
         return -1;
     }
 }
+
+// 根据房间名查房间 ID（找不到返回 -1）
+int DatabaseHandler::getRoomIdByName(const std::string& roomName) {
+    try {
+        sql::Connection* conn = getThreadLocalConnection();
+        if (!conn) {
+            std::cerr << "[Database] 未初始化连接" << std::endl;
+            return -1;
+        }
+        std::unique_ptr<sql::PreparedStatement> pstmt(
+            conn->prepareStatement("SELECT id FROM rooms WHERE name = ?")
+        );
+        pstmt->setString(1, roomName);
+        std::unique_ptr<sql::ResultSet> res(pstmt->executeQuery());
+        if (res->next()) {
+            return res->getInt("id");
+        }
+        return -1;
+    } catch (const sql::SQLException& e) {
+        std::cerr << "[Database] getRoomIdByName 失败: " << e.what() << std::endl;
+        return -1;
+    }
+}
+
 bool DatabaseHandler::moveUserToRoom(int uid, int fromRoomId, int toRoomId) {
     sql::Connection* conn = getThreadLocalConnection();
     if (!conn) {
