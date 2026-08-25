@@ -73,25 +73,32 @@ void cleanup_connection(int fd) {
     }
     if (!superseded && room_id >= 0) {
         std::unique_lock<std::shared_mutex> rooms_lock(rooms_mtx);
-        auto rooms_it = rooms.find(room_id);
-        if (rooms_it != rooms.end()) {
-            std::unique_lock<std::shared_mutex> room_lock(rooms_it->second.mtx);
-            if (rooms_it->second.online_members_uid.find(uid) != rooms_it->second.online_members_uid.end()) {
-                rooms_it->second.online_members_uid.erase(uid);
-                if (rooms_it->second.online_members_uid.empty() && room_id != defaultRoomId) {
-                    // 房间空了，解散（同时从房间名表删除）。
-                    // 关键：erase 会销毁 RoomSession（含其 mutex），
-                    // 必须先显式放掉房间锁，否则解锁时碰已释放内存（TSan UAF）
-                    room_lock.unlock();
-                    std::unique_lock<std::shared_mutex> name_lock(roomNameToId_mtx);
-                    auto name_it = roomNameToId.find(rooms_it->second.name);
-                    if (name_it != roomNameToId.end()) roomNameToId.erase(name_it);
-                    rooms.erase(room_id);
-                    std::cout << "房间 " << room_id << " 不占用内存" << std::endl;
+        // C++17 extract：把房间节点从 map 里摘除但不销毁，销毁推迟到
+        // 房间锁退场之后（句柄声明在外层：内层作用域先结束，
+        // room_lock 放锁时对象还活在句柄里）
+        std::unordered_map<int, RoomSession>::node_type dead_room;
+        {
+            auto rooms_it = rooms.find(room_id);
+            if (rooms_it != rooms.end()) {
+                std::unique_lock<std::shared_mutex> room_lock(rooms_it->second.mtx);
+                if (rooms_it->second.online_members_uid.find(uid) != rooms_it->second.online_members_uid.end()) {
+                    rooms_it->second.online_members_uid.erase(uid);
+                    if (rooms_it->second.online_members_uid.empty() && room_id != defaultRoomId) {
+                        // 房间空了，解散：只摘除不销毁。
+                        // 直接 erase 会销毁仍被 room_lock 持有的 mutex（TSan UAF）
+                        dead_room = rooms.extract(rooms_it);
+                    }
                 }
             }
+        }   // room_lock 在此放锁，RoomSession 仍活在 dead_room 里
+        if (dead_room) {
+            // 此时房间已从 map 摘除（其他线程再也查不到它），同步清理房间名表
+            std::unique_lock<std::shared_mutex> name_lock(roomNameToId_mtx);
+            auto name_it = roomNameToId.find(dead_room.mapped().name);
+            if (name_it != roomNameToId.end()) roomNameToId.erase(name_it);
+            std::cout << "房间 " << room_id << " 不占用内存" << std::endl;
         }
-    }
+    }   // dead_room 在此销毁：mutex 已无人持有，安全 ✅
 
     if (!superseded && uid != -1) {
         // 保存用户房间位置（在拿独占锁之前做 DB 调用，避免独占锁内阻塞 I/O）
