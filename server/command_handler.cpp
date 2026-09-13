@@ -4,6 +4,7 @@
 #include "room_manager.h"
 #include "server.h"
 #include "net_send.h"
+#include "protocol.h"
 #include "database_manager.h"
 #include <cstdio>
 #include <string>
@@ -25,7 +26,7 @@ int handle_cmd(int idx, const std::string& type, const json& args) {
     if (it != cmd_map.end()) {
         return it->second(idx, args);
     } else {
-        post_to_uid(idx, "未知命令: " + type + "\n");
+        resp_err_uid(idx, type, errc::UNKNOWN_COMMAND, "未知命令: " + type);
         return 0;
     }
 }
@@ -38,7 +39,7 @@ static int cmd_join(int idx, const json& args) {
     if (fd == -1) return 0;
 
     if (!args.contains("room")) {
-        send_to_client(fd, "ERR 请输入房间名称\n");
+        resp_err_fd(fd, "join", errc::PARAM_ERROR, "请输入房间名称");
         return 0;
     }
 
@@ -60,7 +61,7 @@ static int cmd_join(int idx, const json& args) {
     }
 
     if (target_room_id != -1 && current_room_id == target_room_id) {
-        send_to_client(fd, "不能重复加入房间\n");
+        resp_err_fd(fd, "join", errc::ALREADY_IN_ROOM, "不能重复加入房间");
         return 0;
     }
 
@@ -70,24 +71,22 @@ static int cmd_join(int idx, const json& args) {
 
     if (join_ret == JoinRoomResult::SUCCESS) {
         int new_room_id = get_current_room_id(idx);
-        std::string ok_msg = ">>> 已加入房间 " + room_name + " <<<\n";
-        send_to_client(fd, ok_msg);
-        std::string join_broadcast = ">>> " + get_name_of(idx) + " 加入了房间 <<<\n";
-        broadcast_to_room(new_room_id, join_broadcast, idx);
+        resp_ok_fd(fd, "join", {{"room", room_name}, {"room_id", new_room_id}});
+        event_room(new_room_id, "member_join", {{"name", get_name_of(idx)}}, idx);
     } else if (join_ret == JoinRoomResult::WRONG_PASSWORD) {
-        send_to_client(fd, "密码错误,请在房间后输入空格并输入密码\n");
+        resp_err_fd(fd, "join", errc::WRONG_PASSWORD, "密码错误,请在房间后输入空格并输入密码");
     } else if (join_ret == JoinRoomResult::ROOM_LOCKED) {
-        send_to_client(fd, "房间已锁定，暂时无法加入\n");
+        resp_err_fd(fd, "join", errc::ROOM_LOCKED, "房间已锁定，暂时无法加入");
     } else if (join_ret == JoinRoomResult::ROOM_NOT_FOUND) {
-        send_to_client(fd, "房间不存在\n");
+        resp_err_fd(fd, "join", errc::ROOM_NOT_FOUND, "房间不存在");
     } else if (join_ret == JoinRoomResult::FAILED_TO_MOVE) {
-        send_to_client(fd, "数据库迁移失败，请稍后再试\n");
+        resp_err_fd(fd, "join", errc::DB_ERROR, "数据库迁移失败，请稍后再试");
     } else if (join_ret == JoinRoomResult::OWNER_CANNOT_LEAVE) {
-        send_to_client(fd, "房主不能离开房间,请使用命令转移房主\n");
+        resp_err_fd(fd, "join", errc::PERMISSION_DENIED, "房主不能离开房间,请使用命令转移房主");
     } else if (join_ret == JoinRoomResult::ALREADY_IN_ROOM) {
-        send_to_client(fd, "已经在房间里\n");
+        resp_err_fd(fd, "join", errc::ALREADY_IN_ROOM, "已经在房间里");
     } else if (join_ret == JoinRoomResult::ROOM_FULL) {
-        send_to_client(fd, "房间已满，无法加入\n");
+        resp_err_fd(fd, "join", errc::ROOM_FULL, "房间已满，无法加入");
     }
 
     // 调试信息：两份房间快照都在锁内读取
@@ -111,7 +110,7 @@ static int cmd_kick(int idx, const json& args) {
 
     printf("kick\n");
     if (!args.contains("user") || args["user"].get<std::string>().empty()) {
-        send_to_client(fd, "[错误] 请指定要踢出的用户\n");
+        resp_err_fd(fd, "kick", errc::PARAM_ERROR, "请指定要踢出的用户");
         return 0;
     }
 
@@ -120,13 +119,13 @@ static int cmd_kick(int idx, const json& args) {
     std::cout << "uid是" << get_uid_by_username(target) << std::endl;
 
     if (target == get_name_of(idx)) {
-        send_to_client(fd, "ERR 不能踢自己\n");
+        resp_err_fd(fd, "kick", errc::CANNOT_TARGET_SELF, "不能踢自己");
         return 0;
     }
 
     int target_uid = get_uid_by_username(target);
     if (target_uid == -1) {
-        send_to_client(fd, "ERR 房间内无此用户\n");
+        resp_err_fd(fd, "kick", errc::NO_SUCH_USER, "房间内无此用户");
         return 0;
     }
 
@@ -134,7 +133,7 @@ static int cmd_kick(int idx, const json& args) {
 
     int room_id = get_current_room_id(idx);
     if (!is_room_member(room_id, target_uid)) {
-        send_to_client(fd, "ERR 房间内无此用户\n");
+        resp_err_fd(fd, "kick", errc::NO_SUCH_USER, "房间内无此用户");
         return 0;
     }
 
@@ -144,10 +143,10 @@ static int cmd_kick(int idx, const json& args) {
 
     if (is_owner || (is_admin && is_target_common)) {
         leave_room_passive(target_uid);
-        send_to_client(fd, ">>> 已将 " + target + " 踢出房间 <<<\n");
-        post_to_uid(target_uid, ">>> 你已被踢出房间 <<<\n");
+        resp_ok_fd(fd, "kick", {{"user", target}});
+        event_uid(target_uid, "kicked", {{"by", get_name_of(idx)}});
     } else {
-        send_to_client(fd, "ERR 状态错误，无法踢人\n");
+        resp_err_fd(fd, "kick", errc::PERMISSION_DENIED, "状态错误，无法踢人");
     }
 
     return 0;
@@ -162,11 +161,9 @@ static int cmd_list(int idx, const json& args) {
 
     int room_id = get_current_room_id(idx);
     if (room_id == defaultRoomId) {
-        std::string list_msg = get_all_rooms_list();
-        send_to_client(fd, list_msg);
+        resp_ok_fd(fd, "list", get_all_rooms_list());
     } else {
-        std::string list_msg = get_room_member_list(room_id);
-        send_to_client(fd, list_msg);
+        resp_ok_fd(fd, "list", get_room_member_list(room_id));
     }
     return 0;
 }
@@ -179,19 +176,19 @@ static int cmd_create(int idx, const json& args) {
     if (fd == -1) return 0;
 
     if (get_current_room_id(idx) != defaultRoomId) {
-        send_to_client(fd, "ERR 只能在大厅创建房间，请先离开当前房间\n");
+        resp_err_fd(fd, "create", errc::NOT_IN_LOBBY, "只能在大厅创建房间，请先离开当前房间");
         return 0;
     }
 
     if (!args.contains("room")) {
-        send_to_client(fd, "ERR 请输入房间名称\n");
+        resp_err_fd(fd, "create", errc::PARAM_ERROR, "请输入房间名称");
         return 0;
     }
 
     std::string room_name = args["room"];
     int new_id = create_room(room_name, idx);
     if (new_id == -1) {
-        send_to_client(fd, "ERR 房间已存在\n");
+        resp_err_fd(fd, "create", errc::ROOM_EXISTS, "房间已存在");
         return 0;
     }
 
@@ -213,10 +210,8 @@ static int cmd_create(int idx, const json& args) {
     printf("名字是%s，uid是%d，现在的房间是%d\n",
            get_name_of(idx).c_str(), idx, get_current_room_id(idx));
 
-    std::string ok_msg = ">>> 已创建房间 " + room_name + " <<<\n";
-    send_to_client(fd, ok_msg);
-    std::string create_broadcast = ">>> " + get_name_of(idx) + " 创建了房间 <<<\n";
-    broadcast_to_room(defaultRoomId, create_broadcast, idx);
+    resp_ok_fd(fd, "create", {{"room", room_name}, {"room_id", new_id}});
+    event_room(defaultRoomId, "room_created", {{"creator", get_name_of(idx)}, {"room", room_name}}, idx);
 
     return 0;
 }
@@ -228,7 +223,7 @@ static int cmd_leave(int idx, const json& args) {
     if (!conn_exists(idx)) return 0;
 
     if (get_current_room_id(idx) == defaultRoomId) {
-        post_to_uid(idx, "ERR 大厅无法离开\n");
+        resp_err_uid(idx, "leave", errc::NOT_IN_ROOM, "大厅无法离开");
         return 0;
     }
 
@@ -244,7 +239,7 @@ static int cmd_prv(int idx, const json& args) {
     if (fd == -1) return 0;
 
     if (!args.contains("to") || !args.contains("text")) {
-        send_to_client(fd, "ERR 参数错误\n");
+        resp_err_fd(fd, "prv", errc::PARAM_ERROR, "参数错误");
         return 0;
     }
 
@@ -252,20 +247,19 @@ static int cmd_prv(int idx, const json& args) {
     std::string msg = args["text"];
 
     if (toUser == get_name_of(idx)) {
-        send_to_client(fd, "ERR 不能私聊自己\n");
+        resp_err_fd(fd, "prv", errc::CANNOT_TARGET_SELF, "不能私聊自己");
         return 0;
     }
-
-    std::string prv_msg = ">>> " + get_name_of(idx) + " 私聊 " + toUser + " <<<\n" + msg + "\n";
 
     int send_uid = get_uid_by_username(toUser);
     if (!conn_exists(send_uid)) {
-        send_to_client(fd, "ERR 用户不存在\n");
+        resp_err_fd(fd, "prv", errc::NO_SUCH_USER, "用户不存在或不在线");
         return 0;
     }
 
-    post_to_uid(send_uid, prv_msg);
-    send_to_client(fd, prv_msg);
+    // 接收方收 event，发送方收 response（一问一答，不再回显同一段文本）
+    event_uid(send_uid, "private_msg", {{"from", get_name_of(idx)}, {"text", msg}});
+    resp_ok_fd(fd, "prv", {{"to", toUser}, {"text", msg}});
     return 0;
 }
 
@@ -285,9 +279,9 @@ static int cmd_psw(int idx, const json& args) {
             rooms[room_id].password = new_pwd;
         }
         DatabaseHandler::getInstance().updateRoomPassword(room_id, new_pwd);
-        send_to_client(fd, ">>> 已设置房间密码 <<<\n");
+        resp_ok_fd(fd, "psw", json::object());
     } else {
-        send_to_client(fd, "ERR 状态错误，无法设置密码\n");
+        resp_err_fd(fd, "psw", errc::PERMISSION_DENIED, "状态错误，无法设置密码");
     }
     return 0;
 }
@@ -302,25 +296,29 @@ static int cmd_lock(int idx, const json& args) {
     int room_id = get_current_room_id(idx);
     if (is_room_owner(room_id, idx) && args.contains("lock")) {
         bool locked;
+        bool param_ok = true;
         {
             std::shared_lock<std::shared_mutex> rooms_lock(rooms_mtx);
             std::unique_lock<std::shared_mutex> room_lock(rooms[room_id].mtx);
             if (args["lock"] == "on") {
                 rooms[room_id].locked = true;
                 locked = true;
-                send_to_client(fd, ">>> 已锁定房间 <<<\n");
             } else if (args["lock"] == "off") {
                 rooms[room_id].locked = false;
                 locked = false;
-                send_to_client(fd, ">>> 已解锁房间 <<<\n");
             } else {
-                send_to_client(fd, "ERR 参数错误\n");
-                return 0;
+                param_ok = false;
             }
         }
+        // 回执在锁外发（慢操作不得持锁）
+        if (!param_ok) {
+            resp_err_fd(fd, "lock", errc::PARAM_ERROR, "参数错误");
+            return 0;
+        }
         DatabaseHandler::getInstance().updateRoomLocked(room_id, locked);
+        resp_ok_fd(fd, "lock", {{"locked", locked}});
     } else {
-        send_to_client(fd, "ERR 状态错误，无法锁定房间\n");
+        resp_err_fd(fd, "lock", errc::PERMISSION_DENIED, "状态错误，无法锁定房间");
     }
     return 0;
 }
@@ -343,10 +341,12 @@ static int cmd_topic(int idx, const json& args) {
             rooms[room_id].topic = new_topic;
         }
         if (db_ok) {
-            send_to_client(fd, ">>> 已设置房间主题 <<<\n");
+            resp_ok_fd(fd, "topic", {{"topic", new_topic}});
+        } else {
+            resp_err_fd(fd, "topic", errc::DB_ERROR, "设置主题失败");
         }
     } else {
-        send_to_client(fd, "ERR 状态错误，无法设置主题\n");
+        resp_err_fd(fd, "topic", errc::PERMISSION_DENIED, "状态错误，无法设置主题");
     }
     return 0;
 }
@@ -359,20 +359,19 @@ static int cmd_info(int idx, const json& args) {
     if (fd == -1) return 0;
 
     int room_id = get_current_room_id(idx);
-    std::string name, topic, locked_str, pwd;
+    std::string name, topic, pwd;
+    bool locked_val;
     {
         std::shared_lock<std::shared_mutex> rooms_lock(rooms_mtx);
         std::shared_lock<std::shared_mutex> room_lock(rooms[room_id].mtx);
         name = rooms[room_id].name;
         topic = rooms[room_id].topic;
-        locked_str = rooms[room_id].locked ? "已锁定" : "未锁定";
+        locked_val = rooms[room_id].locked;
         pwd = rooms[room_id].password;
     }
 
-    std::string info_msg = ">>> 房间名: " + name + " " + topic + "\n";
-    info_msg += ">>> 是否锁定: " + locked_str + "\n";
-    info_msg += ">>> 房间密码: " + pwd + "\n";
-    send_to_client(fd, info_msg);
+    resp_ok_fd(fd, "info", {{"name", name}, {"topic", topic},
+                            {"locked", locked_val}, {"password", pwd}});
     return 0;
 }
 
@@ -387,7 +386,7 @@ static int cmd_setadmin(int idx, const json& args) {
     if (is_room_owner(room_id, idx) && args.contains("user")) {
         int target_uid = get_uid_by_username(args["user"]);
         if (target_uid == -1) {
-            send_to_client(fd, "ERR 用户不存在\n");
+            resp_err_fd(fd, "setadmin", errc::NO_SUCH_USER, "用户不存在");
             return 0;
         }
         {
@@ -396,9 +395,9 @@ static int cmd_setadmin(int idx, const json& args) {
             rooms[room_id].admins_uid.insert(target_uid);
         }
         DatabaseHandler::getInstance().addAdmin(room_id, target_uid);
-        send_to_client(fd, ">>> 已设置管理员 <<<\n");
+        resp_ok_fd(fd, "setadmin", {{"user", args["user"].get<std::string>()}});
     } else {
-        send_to_client(fd, "ERR 状态错误，无法设置管理员\n");
+        resp_err_fd(fd, "setadmin", errc::PERMISSION_DENIED, "状态错误，无法设置管理员");
     }
     return 0;
 }
@@ -414,7 +413,7 @@ static int cmd_unsetadmin(int idx, const json& args) {
     if (is_room_owner(room_id, idx) && args.contains("user")) {
         int target_uid = get_uid_by_username(args["user"]);
         if (target_uid == -1) {
-            send_to_client(fd, "ERR 用户不存在\n");
+            resp_err_fd(fd, "unsetadmin", errc::NO_SUCH_USER, "用户不存在");
             return 0;
         }
         {
@@ -423,9 +422,9 @@ static int cmd_unsetadmin(int idx, const json& args) {
             rooms[room_id].admins_uid.erase(target_uid);
         }
         DatabaseHandler::getInstance().removeAdmin(room_id, target_uid);
-        send_to_client(fd, ">>> 已取消管理员 <<<\n");
+        resp_ok_fd(fd, "unsetadmin", {{"user", args["user"].get<std::string>()}});
     } else {
-        send_to_client(fd, "ERR 状态错误，无法取消管理员\n");
+        resp_err_fd(fd, "unsetadmin", errc::PERMISSION_DENIED, "状态错误，无法取消管理员");
     }
     return 0;
 }
@@ -434,7 +433,8 @@ static int cmd_unsetadmin(int idx, const json& args) {
 // /else 未知命令
 // ============================================================
 static int cmd_else(int idx, const json& args) {
-    post_to_uid(idx, "未知命令，可用命令：/list, /join, /create, /leave, /prv, /psw, /lock, /topic, /info, /setadmin, /unsetadmin\n");
+    resp_err_uid(idx, "help", errc::UNKNOWN_COMMAND,
+                 "未知命令，可用命令：/list, /join, /create, /leave, /prv, /psw, /lock, /topic, /info, /setadmin, /unsetadmin");
     return 0;
 }
 
@@ -444,7 +444,7 @@ static int cmd_else(int idx, const json& args) {
 static int cmd_exit(int idx, const json& args) {
     int fd = get_fd_of(idx);
     if (fd == -1) return -1;
-    send_to_client(fd, ">>> 已退出聊天室 <<<\n");
+    resp_ok_fd(fd, "exit", json::object());
     push_to_close_queue(fd);
     return -1;
 }
@@ -457,20 +457,20 @@ static int cmd_cgpsw(int idx, const json& args) {
     if (fd == -1) return 0;
 
     if (!args.contains("new_password")) {
-        send_to_client(fd, "ERR 参数错误\n");
+        resp_err_fd(fd, "cgpsw", errc::PARAM_ERROR, "参数错误");
         return 0;
     }
 
     std::string new_password = args["new_password"];
     if (!is_valid_password(new_password)) {
-        send_to_client(fd, "ERR 密码格式不合法\n");
+        resp_err_fd(fd, "cgpsw", errc::FORMAT_INVALID, "密码格式不合法");
         return 0;
     }
 
     if (DatabaseHandler::getInstance().updateUserPassword(idx, new_password)) {
-        send_to_client(fd, ">>> 已修改密码 <<<\n");
+        resp_ok_fd(fd, "cgpsw", json::object());
     } else {
-        send_to_client(fd, "ERR 修改密码失败\n");
+        resp_err_fd(fd, "cgpsw", errc::DB_ERROR, "修改密码失败");
     }
     return 0;
 }
@@ -522,7 +522,7 @@ int handle_packet(int fd, const json& j) {
             std::cout << "进入认证分支，用户名：" << username << '\n';
 
             if (!is_valid_username(username) || !is_valid_password(password)) {
-                post_to_fd(fd, "ERR 格式不合法\n");
+                resp_err_fd(fd, "auth", errc::FORMAT_INVALID, "用户名或密码格式不合法");
                 push_to_close_queue(fd);
                 return -1;
             }
@@ -568,18 +568,22 @@ int handle_packet(int fd, const json& j) {
                         rooms[defaultRoomId].online_members_uid.insert(uid);
                     }
 
-                    std::string welcome = ">>> 欢迎 " + username + " 加入聊天室 <<<\n";
-                    post_to_fd(fd, welcome);
+                    std::string lobby_name;
+                    {
+                        std::shared_lock<std::shared_mutex> rooms_lock(rooms_mtx);
+                        std::shared_lock<std::shared_mutex> room_lock(rooms[defaultRoomId].mtx);
+                        lobby_name = rooms[defaultRoomId].name;
+                    }
+                    resp_ok_fd(fd, "auth", {{"uid", uid}, {"username", username},
+                                            {"registered", true},
+                                            {"room", {{"id", defaultRoomId}, {"name", lobby_name}}}});
                     printf("新用户 %s (UID=%d) 登录成功\n", username.c_str(), uid);
-                    std::string join_msg = ">>> " + username + " 加入了房间 <<<\n";
-                    printf("用户的id是%d\n", uid);
-                    printf("用户的现在房间是%d\n", client.current_room_id);
-                    broadcast_to_room(defaultRoomId, join_msg, uid);
+                    event_room(defaultRoomId, "member_join", {{"name", username}}, uid);
                     DatabaseHandler::getInstance().updateUserRoom(uid, defaultRoomId);
 
                     return 0;
                 } else {
-                    post_to_fd(fd, "ERR 注册失败\n");
+                    resp_err_fd(fd, "auth", errc::REGISTER_FAILED, "注册失败");
                     push_to_close_queue(fd);
                     return -1;
                 }
@@ -671,7 +675,9 @@ int handle_packet(int fd, const json& j) {
                             room_name = lobby_it->second.name;
                         }
                     }
-                    post_to_fd(fd, "欢迎回到 " + room_name + "\n");
+                    resp_ok_fd(fd, "auth", {{"uid", uid}, {"username", client.name},
+                                            {"registered", false},
+                                            {"room", {{"id", room_id}, {"name", room_name}}}});
                     return 0;
                 }
 
@@ -685,8 +691,7 @@ int handle_packet(int fd, const json& j) {
                     }
                 }
 
-                std::string join_msg = ">>> " + client.name + " 回到了房间 <<<\n";
-                broadcast_to_room(room_id, join_msg, uid);
+                event_room(room_id, "member_join", {{"name", client.name}}, uid);
 
                 std::string room_name;
                 {
@@ -694,7 +699,9 @@ int handle_packet(int fd, const json& j) {
                     std::shared_lock<std::shared_mutex> room_lock(rooms[room_id].mtx);
                     room_name = rooms[room_id].name;
                 }
-                post_to_fd(fd, "欢迎回到 " + room_name + "\n");
+                resp_ok_fd(fd, "auth", {{"uid", uid}, {"username", client.name},
+                                        {"registered", false},
+                                        {"room", {{"id", room_id}, {"name", room_name}}}});
 
                 printf("用户 %s (UID=%d) 登录成功\n", client.name.c_str(), uid);
                 {
@@ -707,12 +714,12 @@ int handle_packet(int fd, const json& j) {
 
                 return 0;
             } else {
-                post_to_fd(fd, "ERR 密码错误\n");
+                resp_err_fd(fd, "auth", errc::WRONG_PASSWORD, "密码错误");
                 push_to_close_queue(fd);
                 return -1;
             }
         } else {
-            post_to_fd(fd, "ERR 请先登录\n");
+            resp_err_fd(fd, type, errc::NOT_LOGGED_IN, "请先登录");
             push_to_close_queue(fd);
             return -1;
         }
@@ -728,12 +735,11 @@ int handle_packet(int fd, const json& j) {
             if (it == fd_to_uid.end()) return -1;
             uid = it->second;
         }
-        std::string out = "[" + get_name_of(uid) + "]: " + msg + "\n";
         printf("收到聊天请求\n");
-        post_to_fd(fd, "服务端收到\n");
         int roomId = get_current_room_id(uid);
-        std::cout << "roomId是" << roomId << '\n';
-        broadcast_to_room(roomId, out, uid);
+        // 不再回 "服务端收到" ack；广播改结构化 event（发送方被 exclude，本地自行回显）
+        event_room(roomId, "chat", {{"uid", uid}, {"name", get_name_of(uid)},
+                                    {"room_id", roomId}, {"text", msg}}, uid);
         return 0;
     }
 

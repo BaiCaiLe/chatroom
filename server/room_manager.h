@@ -2,6 +2,7 @@
 #define ROOM_MANAGER_H
 
 #include "common.h"
+#include "json.hpp"
 #include <string>
 
 // 初始化默认大厅
@@ -24,11 +25,11 @@ void leave_room_passive(int client_idx);
 // 广播消息到房间（可排除某个fd）
 void broadcast_to_room(int room_id, const std::string& msg, int exclude_uid);
 
-// 获取房间成员列表（格式化字符串）
-std::string get_room_member_list(int room_id);
+// 获取房间成员列表（JSON：scope/online/all/owner，供 response 直接作为 data）
+nlohmann::json get_room_member_list(int room_id);
 
-// 获取所有房间列表（格式化字符串）
-std::string get_all_rooms_list();
+// 获取所有房间列表（JSON：scope/rooms[{name,locked,online}]）
+nlohmann::json get_all_rooms_list();
 //判断是不是房主
 bool is_room_owner(int roomId,int client_uid);
 //判断是不是管理员

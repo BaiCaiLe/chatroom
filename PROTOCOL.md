@@ -1,0 +1,341 @@
+# 聊天室通信协议文档（Qt 客户端对接用）
+
+> 版本：JSON 协议 v1（2026-09）
+> 服务端实现：`server/protocol.h`（协议唯一事实来源）
+> 传输层：TCP，默认端口 `8009`
+
+---
+
+## 1. 分帧规则（怎么收包）
+
+- 编码：**UTF-8**
+- 分帧：**NDJSON** —— 每条消息是一行紧凑 JSON，以 `\n` 结尾
+- 消息文本内的换行会被转义为 `\\n`，**一行内绝不会出现裸换行**，按 `\n` 切行永远安全
+- TCP 是字节流，一次 `readyRead` 可能收到半条或多条消息，**必须用缓冲区按行切分**
+
+Qt 收包参考写法：
+
+```cpp
+// 成员：QTcpSocket *sock; QByteArray buf;
+connect(sock, &QTcpSocket::readyRead, this, [this]() {
+    buf += sock->readAll();
+    int idx;
+    while ((idx = buf.indexOf('\n')) >= 0) {
+        QByteArray line = buf.left(idx);
+        buf.remove(0, idx + 1);
+        if (line.trimmed().isEmpty()) continue;
+
+        QJsonParseError err{};
+        QJsonDocument doc = QJsonDocument::fromJson(line, &err);
+        if (err.error != QJsonParseError::NoError) {
+            qWarning() << "坏帧:" << err.errorString() << line;
+            continue;   // 协议保证不出现；出现即视为异常
+        }
+        dispatch(doc.object());   // 见第 2 节：按 type 路由
+    }
+});
+```
+
+发送同理：`QJsonDocument(obj).toJson(QJsonDocument::Compact) + "\n"`。
+（`Compact` 模式不带换行，天然满足单行约定。）
+
+---
+
+## 2. 消息信封（只有两种 type）
+
+### 2.1 `response` —— 对请求的应答（一问一答）
+
+```json
+{"type":"response","cmd":"join","ok":true,"data":{"room":"rm1","room_id":3}}
+{"type":"response","cmd":"join","ok":false,"error":{"code":"ROOM_LOCKED","message":"房间已锁定，暂时无法加入"}}
+```
+
+| 字段 | 说明 |
+|---|---|
+| `cmd` | 对应请求的命令名（与请求的 `type` 一致） |
+| `ok` | 成败标志，**客户端分支逻辑只看它** |
+| `data` | 成功时的结构化结果（字段见第 3 节各命令） |
+| `error.code` | 失败时的机器可读错误码（见第 5 节），**用它做逻辑** |
+| `error.message` | 人读文案，可直接展示，**不要拿它做逻辑判断** |
+
+### 2.2 `event` —— 服务端主动推送（没有对应请求）
+
+```json
+{"type":"event","event":"chat","data":{"uid":5,"name":"tom","room_id":3,"text":"hello"}}
+```
+
+路由分发建议（Qt）：
+
+```cpp
+void dispatch(const QJsonObject &m) {
+    QString type = m["type"].toString();
+    if (type == "response") {
+        handleResponse(m["cmd"].toString(), m["ok"].toBool(), m);
+    } else if (type == "event") {
+        handleEvent(m["event"].toString(), m["data"].toObject());
+    }
+}
+```
+
+---
+
+## 3. 命令一览（请求 → 应答）
+
+所有已认证命令的请求格式：`{"type":"<cmd>","args":{...}}`（`auth` 与 `chat` 例外，见下）。
+
+### 3.1 `auth` 登录/注册（连接后的第一条消息）
+
+请求（注意：字段在顶层，不在 args 里）：
+```json
+{"type":"auth","username":"tom","password":"pass123"}
+```
+
+成功应答（**新用户注册和老用户登录走同一条命令**，用 `registered` 区分）：
+```json
+{"type":"response","cmd":"auth","ok":true,"data":{
+    "uid":5,"username":"tom","registered":false,
+    "room":{"id":3,"name":"rm1"}}}
+```
+- `registered:true` 表示本次是新注册（自动进大厅）；`false` 表示登录
+- `room` 是登录后所在房间（老用户回到上次退出时的房间；若该房间已被删除则降级回大厅）
+- 登录成功后，**同房间其他人**会收到 `member_join` event
+
+失败应答（服务端随后会主动断开连接）：
+
+| code | 场景 |
+|---|---|
+| `FORMAT_INVALID` | 用户名/密码格式不合法 |
+| `WRONG_PASSWORD` | 密码错误 |
+| `REGISTER_FAILED` | 注册失败 |
+
+未认证就发其他命令：`{"type":"response","cmd":"<你发的type>","ok":false,"error":{"code":"NOT_LOGGED_IN",...}}`，随后断开。
+
+### 3.2 `chat` 发聊天消息
+
+请求（字段在顶层）：
+```json
+{"type":"chat","message":"hello"}
+```
+
+**无应答**（没有 ack）。服务端向房间内**除你以外**的成员广播：
+```json
+{"type":"event","event":"chat","data":{"uid":5,"name":"tom","room_id":3,"text":"hello"}}
+```
+> 客户端约定：自己发的消息**本地直接回显**，不要等服务端。
+
+### 3.3 `join` 加入房间
+
+请求：`{"type":"join","args":{"room":"rm1","pwd":"可选密码"}}`
+
+成功：`data = {"room":"rm1","room_id":3}`；同时：
+- 新房间其他人收到 `member_join` event
+- 支持加入**休眠房间**（数据库存在但内存已解散），服务端自动复活，客户端无感知
+
+可能的错误码：`PARAM_ERROR`（缺 room）、`ALREADY_IN_ROOM`、`WRONG_PASSWORD`、`ROOM_LOCKED`、`ROOM_NOT_FOUND`、`ROOM_FULL`、`PERMISSION_DENIED`（房主不能通过 join 离开自己的房间）、`DB_ERROR`
+
+### 3.4 `create` 创建房间（必须在大厅）
+
+请求：`{"type":"create","args":{"room":"rm2"}}`
+
+成功：`data = {"room":"rm2","room_id":4}`，创建者自动进入该房间并成为房主；大厅其他人收到：
+```json
+{"type":"event","event":"room_created","data":{"creator":"tom","room":"rm2"}}
+```
+
+错误码：`NOT_IN_LOBBY`、`PARAM_ERROR`、`ROOM_EXISTS`
+
+### 3.5 `leave` 主动离开当前房间（回大厅）
+
+请求：`{"type":"leave","args":{}}`
+
+成功：`data = {"room_id":<大厅id>}`；同时大厅收到 `member_join`、原房间收到 `member_leave(reason:"left")`
+
+错误码：`NOT_IN_ROOM`（已在大厅）、`PERMISSION_DENIED`（房主且房间里还有别人，需先转移房主）、`DB_ERROR`
+
+### 3.6 `kick` 踢人（房主/管理员）
+
+请求：`{"type":"kick","args":{"user":"jerry"}}`
+
+成功：`data = {"user":"jerry"}`；**被踢者**收到：
+```json
+{"type":"event","event":"kicked","data":{"by":"tom"}}
+```
+被踢者回到大厅（大厅收到其 `member_join`，原房间收到 `member_leave(reason:"kicked")`）。
+
+错误码：`PARAM_ERROR`、`CANNOT_TARGET_SELF`、`NO_SUCH_USER`（不存在或不在本房间）、`PERMISSION_DENIED`
+
+### 3.7 `prv` 私聊
+
+请求：`{"type":"prv","args":{"to":"jerry","text":"hi"}}`
+
+成功（发送方）：`data = {"to":"jerry","text":"hi"}`；**接收方**收到：
+```json
+{"type":"event","event":"private_msg","data":{"from":"tom","text":"hi"}}
+```
+
+错误码：`PARAM_ERROR`、`CANNOT_TARGET_SELF`、`NO_SUCH_USER`（对方不存在或**不在线**）
+
+### 3.8 `list` 列表（一个命令两种结果，看 `data.scope`）
+
+请求：`{"type":"list","args":{}}`
+
+**在大厅** → 返回房间列表：
+```json
+{"type":"response","cmd":"list","ok":true,"data":{
+    "scope":"rooms",
+    "rooms":[{"name":"rm1","locked":false,"online":3},
+             {"name":"rm2","locked":true,"online":1}]}}
+```
+
+**在房间内** → 返回成员列表：
+```json
+{"type":"response","cmd":"list","ok":true,"data":{
+    "scope":"members","room":"rm1",
+    "online":["tom","jerry"],
+    "all":["tom","jerry","spike"],
+    "owner":"tom"}}
+```
+- `online` 在线成员、`all` 全体成员（含离线，来自数据库）、`owner` 房主名
+
+### 3.9 `info` 当前房间信息
+
+请求：`{"type":"info","args":{}}`
+
+成功：
+```json
+{"data":{"name":"rm1","topic":"聊天","locked":true,"password":"123"}}
+```
+> 注意：`password` 当前为明文返回（已知产品化遗留项）。
+
+### 3.10 房主/管理命令
+
+| 命令 | 请求 args | 成功 data | 错误码 |
+|---|---|---|---|
+| `psw` 设置房间密码 | `{"password":"123"}` | `{}` | `PERMISSION_DENIED`（非房主） |
+| `lock` 锁/解锁房间 | `{"lock":"on"}` 或 `"off"` | `{"locked":true}` | `PARAM_ERROR`、`PERMISSION_DENIED`（非房主） |
+| `topic` 设置主题 | `{"topic":"..."}` | `{"topic":"..."}` | `DB_ERROR`、`PERMISSION_DENIED`（非房主/管理员） |
+| `setadmin` 设管理员 | `{"user":"jerry"}` | `{"user":"jerry"}` | `NO_SUCH_USER`、`PERMISSION_DENIED`（非房主） |
+| `unsetadmin` 取消管理员 | `{"user":"jerry"}` | `{"user":"jerry"}` | 同上 |
+
+### 3.11 `cgpsw` 修改自己的登录密码
+
+请求：`{"type":"cgpsw","args":{"new_password":"newpass1"}}`
+
+成功：`data = {}`；错误码：`PARAM_ERROR`、`FORMAT_INVALID`、`DB_ERROR`
+
+### 3.12 `exit` 退出
+
+请求：`{"type":"exit","args":{}}` → 应答 `data = {}` 后服务端**主动断开连接**。
+
+### 3.13 `ping` 心跳
+
+请求：`{"type":"ping"}` → **无应答**。作用只是刷新服务端的活跃时间戳，防止被心跳超时清理。
+建议客户端每 30~60 秒发一次（服务端超时阈值见服务端配置）。
+
+### 3.14 未知命令
+
+```json
+{"type":"response","cmd":"<你发的type>","ok":false,
+ "error":{"code":"UNKNOWN_COMMAND","message":"未知命令: xxx"}}
+```
+
+---
+
+## 4. event 事件总表（服务端推送）
+
+| event | data 字段 | 何时收到 |
+|---|---|---|
+| `chat` | `uid, name, room_id, text` | 同房间他人发言（自己的发言被排除） |
+| `member_join` | `name` | 有人进入你所在房间（含被踢回大厅的人） |
+| `member_leave` | `name, reason`（`"left"`/`"kicked"`） | 有人离开你所在房间 |
+| `kicked` | `by`（操作者名） | 你被踢出房间（之后你会收到大厅视角的后续消息） |
+| `private_msg` | `from, text` | 有人私聊你 |
+| `room_created` | `creator, room` | 大厅里有人创建了新房间 |
+| `system` | `code, message` | 连接级系统事件，见下 |
+
+`system` 事件的 code：
+
+| code | 含义 | 客户端应对 |
+|---|---|---|
+| `HEARTBEAT_TIMEOUT` | 心跳超时 | 连接随后被断开，提示用户并重连 |
+| `SERVER_FULL` | 聊天室已满（连接即收到） | 提示稍后再试 |
+| `FORMAT_INVALID` | 发送的 JSON 无法解析 | 客户端 bug，记录日志 |
+
+---
+
+## 5. 错误码总表
+
+| code | 含义 |
+|---|---|
+| `PARAM_ERROR` | 缺少参数/参数非法 |
+| `FORMAT_INVALID` | 用户名/密码格式不合法 |
+| `NOT_LOGGED_IN` | 未认证就发命令（随后断开） |
+| `UNKNOWN_COMMAND` | 未知命令 |
+| `WRONG_PASSWORD` | 登录或进房密码错误 |
+| `REGISTER_FAILED` | 注册失败 |
+| `ROOM_NOT_FOUND` | 房间不存在 |
+| `ROOM_EXISTS` | 创建时房间已存在 |
+| `ROOM_LOCKED` | 房间已锁定 |
+| `ROOM_FULL` | 房间已满 |
+| `ALREADY_IN_ROOM` | 已在目标房间 |
+| `NOT_IN_LOBBY` | 需先回大厅才能创建房间 |
+| `NOT_IN_ROOM` | 已在大厅，无法 leave |
+| `PERMISSION_DENIED` | 权限不足（非房主/管理员等） |
+| `CANNOT_TARGET_SELF` | 不能踢/私聊自己 |
+| `NO_SUCH_USER` | 目标用户不存在或不在线 |
+| `DB_ERROR` | 服务端数据库操作失败 |
+| `SERVER_FULL` | 聊天室已满 |
+
+---
+
+## 6. 典型交互时序
+
+### 6.1 登录进房
+
+```
+客户端                                服务端
+  │ {"type":"auth","username":"tom",...} │
+  │─────────────────────────────────────▶│
+  │   response auth ok {uid,room:{...}}  │  （同房间他人收 member_join）
+  │◀─────────────────────────────────────│
+  │ {"type":"list","args":{}}            │
+  │─────────────────────────────────────▶│
+  │   response list {scope:"rooms",...}  │
+  │◀─────────────────────────────────────│
+  │ {"type":"join","args":{"room":"rm1"}}│
+  │─────────────────────────────────────▶│
+  │   response join ok {room,room_id}    │  （rm1 内他人收 member_join）
+  │◀─────────────────────────────────────│
+  │ {"type":"chat","message":"hi"}       │
+  │─────────────────────────────────────▶│  （无应答；rm1 他人收 event chat）
+```
+
+### 6.2 被踢下线
+
+```
+（房主对你执行 kick）
+  │  event kicked {by:"tom"}             │
+  │◀─────────────────────────────────────│
+  │  event member_join {name:"你"}（大厅）│  ← 你已自动回到大厅
+  │◀─────────────────────────────────────│
+```
+
+### 6.3 断线与重连
+
+- 连接断开（对端关闭 / `HEARTBEAT_TIMEOUT`）后，重新建立 TCP 连接并**重新走 auth 流程**
+- 重复登录同一账号：服务端会踢掉旧连接（旧连接直接断开，无额外通知）
+- 重连后自动回到上次所在房间（房间若已休眠会自动复活；若已被删除则回大厅）
+
+---
+
+## 7. Qt 客户端实现建议
+
+1. **单一分发器**：`dispatch()` 按 `type` 分成 response/event 两路；response 再按 `cmd` 分，event 按 `event` 名分。用 `QHash<QString, handler>` 注册，避免大 switch
+2. **请求-应答配对**：当前协议无请求 id，同一连接上服务端**按收到顺序处理**（同一用户的命令由串行调度器保证顺序执行），response 的 `cmd` 字段即可配对
+3. **UI 更新**：所有 socket 处理在主线程（Qt 事件循环），`dispatch` 里可直接操作 UI；若放子线程，用 signal/slot 跨线程投递
+4. **错误展示**：`error.message` 直接弹给用户即可；需要特殊处理（如 `WRONG_PASSWORD` 清空密码框）时判断 `error.code`
+5. **心跳**：`QTimer` 每 30 秒 `{"type":"ping"}`；收到 `system/HEARTBEAT_TIMEOUT` 或 socket 断开时触发重连逻辑
+
+---
+
+*文档与服务端 `protocol.h` 同步维护；协议变更时两处一起改。*

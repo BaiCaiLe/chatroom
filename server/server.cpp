@@ -1,4 +1,5 @@
 #include "server.h"
+#include "protocol.h"
 
 using json = nlohmann::json;
 
@@ -234,7 +235,7 @@ int main() {
         }
         for (int fd : timeout_fds) {
             printf("心跳超时，断开连接 fd=%d\n", fd);
-            post_to_fd(fd, "心跳超时，连接断开\n");
+            sys_event_fd(fd, "HEARTBEAT_TIMEOUT", "心跳超时，连接断开");
             cleanup_connection(fd);
         }
 
@@ -257,7 +258,7 @@ int main() {
                     continue;
                 }
                 if (fd_to_connections.size() >= MAX_CLIENTS) {
-                    post_to_fd(client_fd, "聊天室已满，请稍后再试。\n");
+                    sys_event_fd(client_fd, errc::SERVER_FULL, "聊天室已满，请稍后再试。");
                     close(client_fd);
                     continue;
                 }
@@ -326,7 +327,7 @@ int main() {
                     }
                 } catch (const std::exception &e) {
                     std::cerr << "JSON 解析错误: " << e.what() << std::endl;
-                    post_to_fd(fd, "ERR 数据格式错误\n");
+                    sys_event_fd(fd, errc::FORMAT_INVALID, "数据格式错误");
                 }
             }
         }

@@ -2,6 +2,7 @@
 #include "globals.h"
 #include "client_manager.h"
 #include "net_send.h"
+#include "protocol.h"
 #include <cstdio>
 #include <fstream>
 #include <vector>
@@ -263,12 +264,10 @@ void leave_room_passive(int client_idx) {
         }
     }
 
-    std::string join_msg = ">>> " + get_name_of(client_idx) + " 加入了大厅 <<<\n";
-    broadcast_to_room(defaultRoomId, join_msg, client_idx);
-
-    std::string leave_msg = ">>> " + get_name_of(client_idx) + " 被踢出聊天室 <<<\n";
-    // ★ Bug 修复：原代码传了 bool (is_leave_success)，运行时传的是 bool 转为指针值，崩溃
-    broadcast_to_room(old_room_id, leave_msg, -1);
+    // 被踢者回大厅：大厅广播 member_join，旧房间广播 member_leave(reason=kicked)
+    event_room(defaultRoomId, "member_join", {{"name", get_name_of(client_idx)}}, client_idx);
+    event_room(old_room_id, "member_leave",
+               {{"name", get_name_of(client_idx)}, {"reason", "kicked"}}, -1);
 }
 
 // ============================================================
@@ -278,8 +277,7 @@ void leave_room_initiative(int client_idx) {
     std::cout << get_name_of(client_idx) << "想主动离开" << '\n';
 
     if (get_current_room_id(client_idx) == defaultRoomId) {
-        std::string leave_msg = ">>> 大厅禁止离开 <<<\n";
-        post_to_uid(client_idx, leave_msg);
+        resp_err_uid(client_idx, "leave", errc::NOT_IN_ROOM, "大厅禁止离开");
         return;
     }
 
@@ -289,12 +287,13 @@ void leave_room_initiative(int client_idx) {
 
     if (member_count <= 0) {
         std::cout << "房间人数小于等于0，可能是数据库错误" << '\n';
+        resp_err_uid(client_idx, "leave", errc::DB_ERROR, "房间状态异常，离开失败");
         return;
     }
 
     if (is_room_owner(room_id, client_idx) && member_count > 1) {
-        std::string leave_msg = ">>> 房主禁止离开房间，请使用命令转移房主,或者选择解散房间 <<<\n";
-        post_to_uid(client_idx, leave_msg);
+        resp_err_uid(client_idx, "leave", errc::PERMISSION_DENIED,
+                     "房主禁止离开房间，请使用命令转移房主,或者选择解散房间");
         return;
     }
 
@@ -327,12 +326,11 @@ void leave_room_initiative(int client_idx) {
         rooms[defaultRoomId].online_members_uid.insert(client_idx);
     }
 
-    std::string join_msg = ">>> " + get_name_of(client_idx) + " 加入了大厅 <<<\n";
-    broadcast_to_room(defaultRoomId, join_msg, client_idx);
-
-    std::string leave_msg = ">>> " + get_name_of(client_idx) + " 离开了聊天室 <<<\n";
-    // ★ Bug 修复：原代码传了 bool (is_leave_success)，运行时传的是 bool 转为指针值，崩溃
-    broadcast_to_room(room_id, leave_msg, -1);
+    // 主动离开成功：先给请求者 response，再双向广播 event
+    resp_ok_uid(client_idx, "leave", {{"room_id", defaultRoomId}});
+    event_room(defaultRoomId, "member_join", {{"name", get_name_of(client_idx)}}, client_idx);
+    event_room(room_id, "member_leave",
+               {{"name", get_name_of(client_idx)}, {"reason", "left"}}, -1);
 }
 
 // ============================================================
@@ -363,41 +361,56 @@ void broadcast_to_room(int room_id, const std::string& msg, int exclude_uid) {
 // ============================================================
 // 获取房间成员列表（读操作）
 // ============================================================
-std::string get_room_member_list(int room_id) {
-    std::shared_lock<std::shared_mutex> rooms_lock(rooms_mtx);
-    auto it = rooms.find(room_id);
-    if (it == rooms.end()) return "房间不存在\n";
-
-    std::shared_lock<std::shared_mutex> room_lock(it->second.mtx);
-    std::string result = ">>> 成员列表 <<<\n";
-    result += "在线成员\n";
-    for (int uid : it->second.online_members_uid) {
-        std::string name = get_name_of(uid);
-        result += name + "\n";
-        std::cout << "uid是" << uid << ',' << "用户名是" << name << '\n';
+json get_room_member_list(int room_id) {
+    // 锁内只抄快照（在线 uid 列表 + 房名 + 房主名），DB 查询移到锁外（慢操作不得持锁）
+    std::vector<int> online_uids;
+    std::string room_name, owner_name;
+    bool found = false;
+    {
+        std::shared_lock<std::shared_mutex> rooms_lock(rooms_mtx);
+        auto it = rooms.find(room_id);
+        if (it != rooms.end()) {
+            found = true;
+            std::shared_lock<std::shared_mutex> room_lock(it->second.mtx);
+            room_name = it->second.name;
+            online_uids.assign(it->second.online_members_uid.begin(),
+                               it->second.online_members_uid.end());
+            owner_name = get_name_of(it->second.owner_uid);
+        }
+    }
+    if (!found) {
+        return json{{"scope", "members"}, {"error", "ROOM_NOT_FOUND"}};
     }
 
     std::vector<std::string> all_members;
-    result += "全体成员\n";
     DatabaseHandler::getInstance().getRoomAllMemberNames(room_id, all_members);
-    for (const auto& name : all_members) {
-        result += name + '\n';
+
+    json online = json::array();
+    for (int uid : online_uids) {
+        online.push_back(get_name_of(uid));
     }
-    result += "房主是" + get_name_of(it->second.owner_uid) + '\n';
-    return result;
+    return json{{"scope", "members"},
+                {"room", room_name},
+                {"online", online},
+                {"all", all_members},
+                {"owner", owner_name}};
 }
 
 // ============================================================
 // 获取所有房间列表（读操作）
 // ============================================================
-std::string get_all_rooms_list() {
-    std::shared_lock<std::shared_mutex> rooms_lock(rooms_mtx);
-    std::string result = ">>> 房间列表 <<<\n活跃房间\n";
-    for (const auto& pair : rooms) {
-        std::shared_lock<std::shared_mutex> room_lock(pair.second.mtx);
-        result += pair.second.name + "\n";
+json get_all_rooms_list() {
+    json rooms_arr = json::array();
+    {
+        std::shared_lock<std::shared_mutex> rooms_lock(rooms_mtx);
+        for (const auto& pair : rooms) {
+            std::shared_lock<std::shared_mutex> room_lock(pair.second.mtx);
+            rooms_arr.push_back({{"name", pair.second.name},
+                                 {"locked", pair.second.locked},
+                                 {"online", static_cast<int>(pair.second.online_members_uid.size())}});
+        }
     }
-    return result;
+    return json{{"scope", "rooms"}, {"rooms", rooms_arr}};
 }
 
 // ============================================================
