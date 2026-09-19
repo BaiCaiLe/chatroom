@@ -71,7 +71,8 @@ static int cmd_join(int idx, const json& args) {
 
     if (join_ret == JoinRoomResult::SUCCESS) {
         int new_room_id = get_current_room_id(idx);
-        resp_ok_fd(fd, "join", {{"room", room_name}, {"room_id", new_room_id}});
+        resp_ok_fd(fd, "join", {{"room", room_name}, {"room_id", new_room_id},
+                                {"is_lobby", new_room_id == defaultRoomId}});
         event_room(new_room_id, "member_join", {{"name", get_name_of(idx)}}, idx);
     } else if (join_ret == JoinRoomResult::WRONG_PASSWORD) {
         resp_err_fd(fd, "join", errc::WRONG_PASSWORD, "密码错误,请在房间后输入空格并输入密码");
@@ -210,7 +211,8 @@ static int cmd_create(int idx, const json& args) {
     printf("名字是%s，uid是%d，现在的房间是%d\n",
            get_name_of(idx).c_str(), idx, get_current_room_id(idx));
 
-    resp_ok_fd(fd, "create", {{"room", room_name}, {"room_id", new_id}});
+    resp_ok_fd(fd, "create", {{"room", room_name}, {"room_id", new_id},
+                              {"is_lobby", new_id == defaultRoomId}});
     event_room(defaultRoomId, "room_created", {{"creator", get_name_of(idx)}, {"room", room_name}}, idx);
 
     return 0;
@@ -576,7 +578,8 @@ int handle_packet(int fd, const json& j) {
                     }
                     resp_ok_fd(fd, "auth", {{"uid", uid}, {"username", username},
                                             {"registered", true},
-                                            {"room", {{"id", defaultRoomId}, {"name", lobby_name}}}});
+                                            {"room", {{"id", defaultRoomId}, {"name", lobby_name},
+                                                      {"is_lobby", true}}}});
                     printf("新用户 %s (UID=%d) 登录成功\n", username.c_str(), uid);
                     event_room(defaultRoomId, "member_join", {{"name", username}}, uid);
                     DatabaseHandler::getInstance().updateUserRoom(uid, defaultRoomId);
@@ -677,7 +680,8 @@ int handle_packet(int fd, const json& j) {
                     }
                     resp_ok_fd(fd, "auth", {{"uid", uid}, {"username", client.name},
                                             {"registered", false},
-                                            {"room", {{"id", room_id}, {"name", room_name}}}});
+                                            {"room", {{"id", room_id}, {"name", room_name},
+                                                      {"is_lobby", room_id == defaultRoomId}}}});
                     return 0;
                 }
 
@@ -701,7 +705,8 @@ int handle_packet(int fd, const json& j) {
                 }
                 resp_ok_fd(fd, "auth", {{"uid", uid}, {"username", client.name},
                                         {"registered", false},
-                                        {"room", {{"id", room_id}, {"name", room_name}}}});
+                                        {"room", {{"id", room_id}, {"name", room_name},
+                                                  {"is_lobby", room_id == defaultRoomId}}}});
 
                 printf("用户 %s (UID=%d) 登录成功\n", client.name.c_str(), uid);
                 {

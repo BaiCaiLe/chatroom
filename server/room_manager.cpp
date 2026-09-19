@@ -141,13 +141,15 @@ JoinRoomResult join_room(int client_idx, const std::string& room_name, const std
         }
     }
 
-    // Step 3：检查是否房主（读锁）
-    if (is_room_owner(room_id, client_idx)) {
+    // Step 3：房主不能离开自己的房间——判断"当前所在房间"的房主身份，
+    // 不是目标房间：原写法查目标房间，会把房主挡在自己的房门外
+    // （owner 在大厅且仍是某房间 owner 时 join 不进来）
+    int old_room_id = get_current_room_id(client_idx);
+    if (is_room_owner(old_room_id, client_idx)) {
         return JoinRoomResult::OWNER_CANNOT_LEAVE;
     }
 
     // Step 4：执行迁移（旧房间erase + 新房间insert）
-    int old_room_id = get_current_room_id(client_idx);
     int new_room_id = room_id;
 
     // 数据库原子迁移（thread_local 连接，线程安全）
@@ -291,7 +293,9 @@ void leave_room_initiative(int client_idx) {
         return;
     }
 
-    if (is_room_owner(room_id, client_idx) && member_count > 1) {
+    // 房主一律禁止主动离开（哪怕房里只剩自己）：否则房间失去唯一所有者，
+    // 变成 owner 在大厅的孤儿房，owner 自己也会被 join 拒绝而回不来
+    if (is_room_owner(room_id, client_idx)) {
         resp_err_uid(client_idx, "leave", errc::PERMISSION_DENIED,
                      "房主禁止离开房间，请使用命令转移房主,或者选择解散房间");
         return;
@@ -327,7 +331,7 @@ void leave_room_initiative(int client_idx) {
     }
 
     // 主动离开成功：先给请求者 response，再双向广播 event
-    resp_ok_uid(client_idx, "leave", {{"room_id", defaultRoomId}});
+    resp_ok_uid(client_idx, "leave", {{"room_id", defaultRoomId}, {"is_lobby", true}});
     event_room(defaultRoomId, "member_join", {{"name", get_name_of(client_idx)}}, client_idx);
     event_room(room_id, "member_leave",
                {{"name", get_name_of(client_idx)}, {"reason", "left"}}, -1);
