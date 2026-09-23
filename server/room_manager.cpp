@@ -338,6 +338,142 @@ void leave_room_initiative(int client_idx) {
 }
 
 // ============================================================
+// 转让房主
+// 权限校验（是房主、目标在线且在房内）由 cmd_transfer 完成，这里只管状态变更。
+// 次序同 cmd_topic：先写库，成功后再改内存（避免库改失败但内存已变）
+// ============================================================
+bool transfer_owner(int room_id, int new_owner_uid) {
+    if (!DatabaseHandler::getInstance().updateRoomOwner(room_id, new_owner_uid)) {
+        std::cerr << "[Room] 转让房主写库失败: room=" << room_id << std::endl;
+        return false;
+    }
+
+    int old_owner_uid = -1;
+    {
+        std::shared_lock<std::shared_mutex> rooms_lock(rooms_mtx);
+        auto it = rooms.find(room_id);
+        if (it == rooms.end()) return false;
+
+        std::unique_lock<std::shared_mutex> room_lock(it->second.mtx);
+        old_owner_uid = it->second.owner_uid;
+        it->second.owner_uid = new_owner_uid;
+        // 老房主降为普通成员；新房主不兼任管理员（房主身份本身已覆盖管理员权限）
+        it->second.admins_uid.erase(old_owner_uid);
+        it->second.admins_uid.erase(new_owner_uid);
+    }
+
+    std::cout << "[Room] 房间 " << room_id << " 房主转让: " << get_name_of(old_owner_uid)
+              << " -> " << get_name_of(new_owner_uid) << std::endl;
+    return true;
+}
+
+// ============================================================
+// 解散房间
+// 权限校验（是房主、非大厅）由 cmd_dissolve 完成。步骤：
+//   1. 锁内抄快照（在线成员、房名、房主名）
+//   2. 通知房内所有人（客户端据此切回大厅页）+ 通知大厅刷新列表
+//      （此时房内成员还没进大厅集合，大厅那次广播不会重复送达）
+//   3. 数据库逐个迁移，再整体改内存：旧房清空 + 大厅收人
+//   4. 房间从 rooms / roomNameToId 摘除（extract 延迟销毁），最后删库
+// ============================================================
+bool dissolve_room(int room_id) {
+    if (room_id == defaultRoomId) return false;   // 大厅不可解散
+
+    std::vector<int> members;
+    std::string room_name, owner_name;
+    {
+        std::shared_lock<std::shared_mutex> rooms_lock(rooms_mtx);
+        auto it = rooms.find(room_id);
+        if (it == rooms.end()) return false;
+
+        int owner_uid = -1;
+        {
+            std::shared_lock<std::shared_mutex> room_lock(it->second.mtx);
+            members.assign(it->second.online_members_uid.begin(),
+                           it->second.online_members_uid.end());
+            room_name = it->second.name;
+            owner_uid = it->second.owner_uid;
+        }
+        owner_name = get_name_of(owner_uid);   // rooms 锁内只读名字表（与 get_room_member_list 同序）
+    }
+
+    // 快照后再确认一次连接还在：期间掉线的成员不该被塞进大厅在线集合
+    std::vector<int> online_members;
+    for (int uid : members) {
+        if (conn_exists(uid)) online_members.push_back(uid);
+    }
+
+    // 1) 房内每个人（含房主）收到解散通知 —— 客户端先切回大厅页，消息才能落在大厅
+    for (int uid : members) {
+        event_uid(uid, "room_dissolved", {{"name", room_name}, {"by", owner_name}});
+    }
+    // 2) 大厅的人也要知道，顺带刷新房间列表
+    event_room(defaultRoomId, "room_dissolved", {{"name", room_name}, {"by", owner_name}}, -1);
+
+    // 3) 数据库迁移（锁外做 I/O；失败也照样把人挪回大厅，房间马上就不存在了）
+    for (int uid : members) {
+        if (!DatabaseHandler::getInstance().moveUserToRoom(uid, room_id, defaultRoomId)) {
+            std::cerr << "[Room] 解散时用户 " << uid << " 写库失败，仅做内存迁移" << std::endl;
+        }
+    }
+
+    // 4) 内存整体迁移：旧房清空 + 大厅收人（按 id 顺序加锁防死锁）
+    {
+        int first_id = std::min(room_id, defaultRoomId);
+        int second_id = std::max(room_id, defaultRoomId);
+        std::shared_lock<std::shared_mutex> rooms_lock(rooms_mtx);
+        std::unique_lock<std::shared_mutex> first_room_lock(rooms[first_id].mtx);
+        std::unique_lock<std::shared_mutex> second_room_lock;
+        if (second_id != first_id) {
+            second_room_lock = std::unique_lock<std::shared_mutex>(rooms[second_id].mtx);
+        }
+
+        auto room_it = rooms.find(room_id);
+        if (room_it != rooms.end()) {
+            room_it->second.online_members_uid.clear();
+            room_it->second.admins_uid.clear();
+        }
+        for (int uid : online_members) {
+            rooms[defaultRoomId].online_members_uid.insert(uid);
+        }
+    }
+
+    // 5) 连接表里的当前位置 + 大厅成员列表刷新
+    for (int uid : online_members) {
+        {
+            std::unique_lock<std::shared_mutex> map_lock(conn_map_mtx);
+            auto it = uid_to_connections.find(uid);
+            if (it != uid_to_connections.end() && it->second != nullptr) {
+                it->second->current_room_id = defaultRoomId;
+            }
+        }
+        event_room(defaultRoomId, "member_join", {{"name", get_name_of(uid)}}, uid);
+    }
+
+    // 6) 房间摘除：extract 只摘不销毁（直接 erase 会销毁可能仍被持有的 mutex，TSan UAF），
+    //    随后同步清理房间名表
+    std::unordered_map<int, RoomSession>::node_type dead_room;
+    {
+        std::unique_lock<std::shared_mutex> rooms_lock(rooms_mtx);
+        auto it = rooms.find(room_id);
+        if (it != rooms.end()) dead_room = rooms.extract(it);
+    }
+    if (dead_room) {
+        std::unique_lock<std::shared_mutex> name_lock(roomNameToId_mtx);
+        auto name_it = roomNameToId.find(dead_room.mapped().name);
+        if (name_it != roomNameToId.end()) roomNameToId.erase(name_it);
+    }   // dead_room 在此销毁：已无人持有它的 mutex，安全
+
+    // 7) 删库（房间 + 成员/管理员关系 + 离线成员残留的 current_room_id）
+    if (!DatabaseHandler::getInstance().dissolveRoom(room_id)) {
+        std::cerr << "[Room] 房间 " << room_id << " 删库失败（内存已解散）" << std::endl;
+    }
+
+    std::cout << "[Room] 房间 " << room_id << " (" << room_name << ") 已解散" << std::endl;
+    return true;
+}
+
+// ============================================================
 // 广播消息
 // P0 重构：锁内只拷贝成员 uid 列表，放锁后再逐个发送。
 //   1. 慢速接收者的网络 I/O 不再压着房间锁，不阻塞其他房间操作；

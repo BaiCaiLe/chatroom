@@ -94,10 +94,11 @@ void dispatch(const QJsonObject &m) {
 ```json
 {"type":"response","cmd":"auth","ok":true,"data":{
     "uid":5,"username":"tom","registered":false,
-    "room":{"id":3,"name":"rm1"}}}
+    "room":{"id":3,"name":"rm1","is_lobby":false}}}
 ```
 - `registered:true` 表示本次是新注册（自动进大厅）；`false` 表示登录
 - `room` 是登录后所在房间（老用户回到上次退出时的房间；若该房间已被删除则降级回大厅）
+- `room.is_lobby:true` 表示就在大厅（id 等于大厅 id）；`false` 表示在真实房间里。客户端应据此决定首个界面是"大厅页"还是"房间页"
 - 登录成功后，**同房间其他人**会收到 `member_join` event
 
 失败应答（服务端随后会主动断开连接）：
@@ -127,7 +128,7 @@ void dispatch(const QJsonObject &m) {
 
 请求：`{"type":"join","args":{"room":"rm1","pwd":"可选密码"}}`
 
-成功：`data = {"room":"rm1","room_id":3}`；同时：
+成功：`data = {"room":"rm1","room_id":3,"is_lobby":false}`（`is_lobby` 含义同 `auth`，加入大厅时为 `true`）；同时：
 - 新房间其他人收到 `member_join` event
 - 支持加入**休眠房间**（数据库存在但内存已解散），服务端自动复活，客户端无感知
 
@@ -137,7 +138,7 @@ void dispatch(const QJsonObject &m) {
 
 请求：`{"type":"create","args":{"room":"rm2"}}`
 
-成功：`data = {"room":"rm2","room_id":4}`，创建者自动进入该房间并成为房主；大厅其他人收到：
+成功：`data = {"room":"rm2","room_id":4,"is_lobby":false}`，创建者自动进入该房间并成为房主；大厅其他人收到：
 ```json
 {"type":"event","event":"room_created","data":{"creator":"tom","room":"rm2"}}
 ```
@@ -148,9 +149,9 @@ void dispatch(const QJsonObject &m) {
 
 请求：`{"type":"leave","args":{}}`
 
-成功：`data = {"room_id":<大厅id>}`；同时大厅收到 `member_join`、原房间收到 `member_leave(reason:"left")`
+成功：`data = {"room_id":<大厅id>,"is_lobby":true}`；同时大厅收到 `member_join`、原房间收到 `member_leave(reason:"left")`
 
-错误码：`NOT_IN_ROOM`（已在大厅）、`PERMISSION_DENIED`（房主且房间里还有别人，需先转移房主）、`DB_ERROR`
+错误码：`NOT_IN_ROOM`（已在大厅）、`PERMISSION_DENIED`（房主一律不能主动离开，需先用 `transfer` 转让房主或 `dissolve` 解散房间）、`DB_ERROR`
 
 ### 3.6 `kick` 踢人（房主/管理员）
 
@@ -216,6 +217,16 @@ void dispatch(const QJsonObject &m) {
 | `topic` 设置主题 | `{"topic":"..."}` | `{"topic":"..."}` | `DB_ERROR`、`PERMISSION_DENIED`（非房主/管理员） |
 | `setadmin` 设管理员 | `{"user":"jerry"}` | `{"user":"jerry"}` | `NO_SUCH_USER`、`PERMISSION_DENIED`（非房主） |
 | `unsetadmin` 取消管理员 | `{"user":"jerry"}` | `{"user":"jerry"}` | 同上 |
+| `transfer` 转让房主 | `{"user":"jerry"}` | `{"user":"jerry"}` | `NOT_IN_ROOM`（在大厅）、`CANNOT_TARGET_SELF`、`NO_SUCH_USER`（对方不存在 / 不在本房间 / 已离线）、`PERMISSION_DENIED`（非房主）、`DB_ERROR` |
+| `dissolve` 解散房间 | `{}` | `{"is_lobby":true}` | `NOT_IN_ROOM`（在大厅）、`PERMISSION_DENIED`（非房主）、`DB_ERROR` |
+
+**转让房主**：老房主降为普通成员，新房主接管（新房主的管理员身份被清掉，房主身份本身已覆盖管理员权限）。
+成功后房间内**所有人（含发起者）**都收到 `owner_changed` event，提示统一用这个 event 渲染（response 不再单独提示）。
+
+**解散房间**：房内**在线**成员全部被移回大厅，房间从内存与数据库一并删除（房间名可再次被 `create` 使用）。
+成功后：房内成员收到 `room_dissolved` event 并**自动切回大厅**，大厅里的其他人也会收到一条同样的通知（用于刷新房间列表）。
+> 客户端注意：`dissolve` 的 response 只表示命令被受理，**不要**据此切页——页面切换由 `room_dissolved` event 驱动，
+> 否则重复切页会把刚显示的"房间已解散"提示清掉（`leave`/`join` 同理，靠 `roomChanged` 驱动）。
 
 ### 3.11 `cgpsw` 修改自己的登录密码
 
@@ -249,6 +260,8 @@ void dispatch(const QJsonObject &m) {
 | `member_join` | `name` | 有人进入你所在房间（含被踢回大厅的人） |
 | `member_leave` | `name, reason`（`"left"`/`"kicked"`） | 有人离开你所在房间 |
 | `kicked` | `by`（操作者名） | 你被踢出房间（之后你会收到大厅视角的后续消息） |
+| `owner_changed` | `old_owner, new_owner` | 你所在房间的房主发生转让（房间内所有人都收到，含发起者） |
+| `room_dissolved` | `name, by`（房名、房主名） | 房间被解散。房内成员：先被移回大厅再收到；大厅其他人：收到一条通知 |
 | `private_msg` | `from, text` | 有人私聊你 |
 | `room_created` | `creator, room` | 大厅里有人创建了新房间 |
 | `system` | `code, message` | 连接级系统事件，见下 |
@@ -325,6 +338,30 @@ void dispatch(const QJsonObject &m) {
 - 连接断开（对端关闭 / `HEARTBEAT_TIMEOUT`）后，重新建立 TCP 连接并**重新走 auth 流程**
 - 重复登录同一账号：服务端会踢掉旧连接（旧连接直接断开，无额外通知）
 - 重连后自动回到上次所在房间（房间若已休眠会自动复活；若已被删除则回大厅）
+
+### 6.4 转让房主 / 解散房间
+
+```
+（房主 tom 执行 transfer {user:"jerry"}）
+  │  response transfer ok {user:"jerry"} │
+  │◀─────────────────────────────────────│
+  │  event owner_changed                 │  ← 房间内所有人（含 tom）都收到
+  │  {old_owner:"tom",new_owner:"jerry"} │
+  │◀─────────────────────────────────────│
+
+（房主 jerry 执行 dissolve）
+  │  event room_dissolved {name:"rm1",by:"jerry"} （房内成员）│  ← 客户端据此切回大厅页
+  │◀─────────────────────────────────────│
+  │  response dissolve ok {is_lobby:true} │
+  │◀─────────────────────────────────────│
+  │  event member_join {name:"你"}（大厅）│  ← 房内成员逐个出现在大厅
+  │◀─────────────────────────────────────│
+  │  event room_dissolved （大厅所有人）  │
+  │◀─────────────────────────────────────│
+```
+
+- 解散后房间名立即可以重新 `create`（内存与数据库都已删除）
+- 房内**离线**成员不会被推送事件，下次登录时因房间不存在而降级回大厅（见 3.1 `auth`）
 
 ---
 

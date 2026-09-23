@@ -22,6 +22,11 @@ void leave_room_initiative(int client_idx);
 //被动离开房间（踢出）
 void leave_room_passive(int client_idx);
 
+// 转让房主：新房主接管，老房主降为普通成员（权限校验由 cmd_transfer 负责）
+bool transfer_owner(int room_id, int new_owner_uid);
+// 解散房间：在线成员全部回大厅，房间从内存与数据库移除（权限校验由 cmd_dissolve 负责）
+bool dissolve_room(int room_id);
+
 // 广播消息到房间（可排除某个fd）
 void broadcast_to_room(int room_id, const std::string& msg, int exclude_uid);
 

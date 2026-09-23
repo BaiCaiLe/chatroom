@@ -1,4 +1,5 @@
 #include "database_manager.h"
+#include "globals.h"
 
 DatabaseHandler& DatabaseHandler::getInstance() {
     static DatabaseHandler instance;
@@ -691,6 +692,65 @@ int DatabaseHandler::countRoomMembers(int roomId) {
         return -1;
     }
 }
+// 解散房间：删除房间及其成员/管理员关系，并把还指向它的用户（含离线）挪回大厅
+bool DatabaseHandler::dissolveRoom(int roomId) {
+    if (roomId == defaultRoomId) {
+        std::cerr << "[Database] 大厅不可解散" << std::endl;
+        return false;
+    }
+
+    sql::Connection* conn = getThreadLocalConnection();
+    if (!conn) {
+        std::cerr << "[Database] 未初始化连接" << std::endl;
+        return false;
+    }
+    try {
+        conn->setAutoCommit(false);
+
+        std::unique_ptr<sql::PreparedStatement> pstmtMembers(
+            conn->prepareStatement("DELETE FROM room_members WHERE room_id = ?")
+        );
+        pstmtMembers->setInt(1, roomId);
+        pstmtMembers->executeUpdate();
+
+        std::unique_ptr<sql::PreparedStatement> pstmtAdmins(
+            conn->prepareStatement("DELETE FROM room_admins WHERE room_id = ?")
+        );
+        pstmtAdmins->setInt(1, roomId);
+        pstmtAdmins->executeUpdate();
+
+        // 离线成员没走 moveUserToRoom，这里统一把残留的当前位置归零（0 = 大厅）
+        std::unique_ptr<sql::PreparedStatement> pstmtUsers(
+            conn->prepareStatement("UPDATE users SET current_room_id = 0 WHERE current_room_id = ?")
+        );
+        pstmtUsers->setInt(1, roomId);
+        pstmtUsers->executeUpdate();
+
+        std::unique_ptr<sql::PreparedStatement> pstmtRoom(
+            conn->prepareStatement("DELETE FROM rooms WHERE id = ?")
+        );
+        pstmtRoom->setInt(1, roomId);
+        int affected = pstmtRoom->executeUpdate();
+
+        if (affected == 0) {
+            std::cerr << "[Database] 房间 " << roomId << " 不存在，解散失败" << std::endl;
+            conn->rollback();
+            conn->setAutoCommit(true);
+            return false;
+        }
+
+        conn->commit();
+        conn->setAutoCommit(true);
+        std::cout << "[Database] 房间 " << roomId << " 已从数据库删除" << std::endl;
+        return true;
+
+    } catch (const sql::SQLException& e) {
+        std::cerr << "[Database] dissolveRoom 失败: " << e.what() << std::endl;
+        try { if (conn) { conn->rollback(); conn->setAutoCommit(true); } } catch (...) {}
+        return false;
+    }
+}
+
 // 修改用户登录密码
 bool DatabaseHandler::updateUserPassword(int uid, const std::string& newPassword) {
     try {

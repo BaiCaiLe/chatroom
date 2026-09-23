@@ -432,11 +432,88 @@ static int cmd_unsetadmin(int idx, const json& args) {
 }
 
 // ============================================================
+// /transfer 转让房主
+// ============================================================
+static int cmd_transfer(int idx, const json& args) {
+    int fd = get_fd_of(idx);
+    if (fd == -1) return 0;
+
+    int room_id = get_current_room_id(idx);
+    if (room_id == defaultRoomId) {
+        resp_err_fd(fd, "transfer", errc::NOT_IN_ROOM, "大厅没有房主可转让");
+        return 0;
+    }
+    if (!is_room_owner(room_id, idx)) {
+        resp_err_fd(fd, "transfer", errc::PERMISSION_DENIED, "只有房主能转让房主");
+        return 0;
+    }
+    if (!args.contains("user") || args["user"].get<std::string>().empty()) {
+        resp_err_fd(fd, "transfer", errc::PARAM_ERROR, "请指定要转让的用户");
+        return 0;
+    }
+
+    std::string target = args["user"];
+    int target_uid = get_uid_by_username(target);
+    if (target_uid == -1) {
+        resp_err_fd(fd, "transfer", errc::NO_SUCH_USER, "用户不存在");
+        return 0;
+    }
+    if (target_uid == idx) {
+        resp_err_fd(fd, "transfer", errc::CANNOT_TARGET_SELF, "不能把房主转让给自己");
+        return 0;
+    }
+    // 目标必须在线且就在本房间：get_current_room_id 对离线用户返回 -1，
+    // 不能改用 is_room_member（它对离线固定成员也返回 true）
+    if (get_current_room_id(target_uid) != room_id) {
+        resp_err_fd(fd, "transfer", errc::NO_SUCH_USER, "该用户不在你的房间（或已离线）");
+        return 0;
+    }
+
+    if (!transfer_owner(room_id, target_uid)) {
+        resp_err_fd(fd, "transfer", errc::DB_ERROR, "转让失败，请稍后再试");
+        return 0;
+    }
+
+    resp_ok_fd(fd, "transfer", {{"user", target}});
+    event_room(room_id, "owner_changed",
+               {{"old_owner", get_name_of(idx)}, {"new_owner", target}}, -1);
+    return 0;
+}
+
+// ============================================================
+// /dissolve 解散房间
+// ============================================================
+static int cmd_dissolve(int idx, const json& args) {
+    int fd = get_fd_of(idx);
+    if (fd == -1) return 0;
+
+    int room_id = get_current_room_id(idx);
+    if (room_id == defaultRoomId) {
+        resp_err_fd(fd, "dissolve", errc::NOT_IN_ROOM, "大厅不可解散");
+        return 0;
+    }
+    if (!is_room_owner(room_id, idx)) {
+        resp_err_fd(fd, "dissolve", errc::PERMISSION_DENIED, "只有房主能解散房间");
+        return 0;
+    }
+
+    // 解散成功时房内每个人（含房主）会先收到 room_dissolved 事件切回大厅页，
+    // 客户端靠事件切页，这个 response 只表示命令被受理
+    if (!dissolve_room(room_id)) {
+        resp_err_fd(fd, "dissolve", errc::DB_ERROR, "解散失败，请稍后再试");
+        return 0;
+    }
+
+    resp_ok_fd(fd, "dissolve", {{"is_lobby", true}});
+    return 0;
+}
+
+// ============================================================
 // /else 未知命令
 // ============================================================
 static int cmd_else(int idx, const json& args) {
     resp_err_uid(idx, "help", errc::UNKNOWN_COMMAND,
-                 "未知命令，可用命令：/list, /join, /create, /leave, /prv, /psw, /lock, /topic, /info, /setadmin, /unsetadmin");
+                 "未知命令，可用命令：/list, /join, /create, /leave, /prv, /psw, /lock, /topic, /info, /setadmin, /unsetadmin, /transfer, /dissolve");
     return 0;
 }
 
@@ -493,6 +570,8 @@ void init_commands() {
     cmd_map["info"]     = cmd_info;
     cmd_map["setadmin"] = cmd_setadmin;
     cmd_map["unsetadmin"] = cmd_unsetadmin;
+    cmd_map["transfer"] = cmd_transfer;
+    cmd_map["dissolve"] = cmd_dissolve;
     cmd_map["else"]     = cmd_else;
     cmd_map["exit"]     = cmd_exit;
     cmd_map["help"]     = cmd_else;

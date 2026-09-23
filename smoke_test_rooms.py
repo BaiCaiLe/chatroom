@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
-# P0 补充测试：房间流转路径（create/join/kick/leave）
-# 专门覆盖 join_room / leave_room_passive / leave_room_initiative 三个刚修过锁的函数
+# P0 补充测试（JSON 协议版）：房间流转路径（create/join/kick/leave）+ 休眠房间复活
+# 专门覆盖 join_room / leave_room_passive / leave_room_initiative / revive_room_from_db
 import socket, json, time, threading, sys
 
 HOST, PORT = '127.0.0.1', 8009
@@ -10,7 +10,8 @@ class Client:
         self.sock = socket.create_connection((HOST, PORT), timeout=3)
         self.sock.settimeout(0.5)
         self.buf = b''
-        self.msgs = []
+        self.msgs = []        # 解析后的 JSON 对象列表
+        self.bad_frames = 0
         self.alive = True
         threading.Thread(target=self._read, daemon=True).start()
 
@@ -27,17 +28,25 @@ class Client:
             self.buf += data
             while b'\n' in self.buf:
                 line, self.buf = self.buf.split(b'\n', 1)
-                self.msgs.append(line.decode('utf-8', errors='replace'))
+                if not line.strip():
+                    continue
+                try:
+                    self.msgs.append(json.loads(line.decode('utf-8')))
+                except Exception:
+                    self.bad_frames += 1
 
     def send(self, obj):
         self.sock.sendall((json.dumps(obj, ensure_ascii=False) + '\n').encode())
 
-    def wait_for(self, substr, timeout=6):
+    def wait_for(self, pred, timeout=6):
         t0 = time.time()
         while time.time() - t0 < timeout:
             for m in self.msgs:
-                if substr in m:
-                    return m
+                try:
+                    if pred(m):
+                        return m
+                except Exception:
+                    pass
             time.sleep(0.05)
         return None
 
@@ -46,6 +55,30 @@ class Client:
         try: self.sock.close()
         except OSError: pass
 
+# —— 通用谓词：response / error / event ——
+def resp(cmd, ok=True, **data):
+    def p(m):
+        if m.get('type') != 'response' or m.get('cmd') != cmd or m.get('ok') != ok:
+            return False
+        d = m.get('data') or {}
+        return all(d.get(k) == v for k, v in data.items())
+    return p
+
+def err(cmd, code):
+    def p(m):
+        return (m.get('type') == 'response' and m.get('cmd') == cmd
+                and m.get('ok') is False
+                and (m.get('error') or {}).get('code') == code)
+    return p
+
+def ev(event, **data):
+    def p(m):
+        if m.get('type') != 'event' or m.get('event') != event:
+            return False
+        d = m.get('data') or {}
+        return all(d.get(k) == v for k, v in data.items())
+    return p
+
 def check(name, ok, detail=''):
     print(('PASS' if ok else 'FAIL'), name, detail if not ok else '')
     if not ok:
@@ -53,50 +86,167 @@ def check(name, ok, detail=''):
 
 # 每轮随机房间名，避免重复运行时数据库残留记录干扰
 ROOM = 'smrm%d' % int(time.time())
+ROOM2 = 'smrm%d' % (int(time.time()) + 1)
 
 a = Client()
 a.send({'type': 'auth', 'username': 'roomaaaa', 'password': 'pass123'})
-check('A 登录', a.wait_for('roomaaaa') is not None or a.wait_for('欢迎回到') is not None, str(a.msgs))
+check('A 登录', a.wait_for(resp('auth', username='roomaaaa')) is not None, str(a.msgs))
 
 b = Client()
 b.send({'type': 'auth', 'username': 'roombbbb', 'password': 'pass123'})
-check('B 登录', b.wait_for('roombbbb') is not None or b.wait_for('欢迎回到') is not None, str(b.msgs))
+check('B 登录', b.wait_for(resp('auth', username='roombbbb')) is not None, str(b.msgs))
 
-# A 创建房间（必须是真创建成功，不能是"房间已存在"残留）
+c = Client()
+c.send({'type': 'auth', 'username': 'roomcccc', 'password': 'pass123'})
+check('C 登录（首次登录自动注册）', c.wait_for(resp('auth', username='roomcccc')) is not None, str(c.msgs))
+
+# A 创建房间（必须是真创建成功，不能是 ROOM_EXISTS 残留）
 a.send({'type': 'create', 'args': {'room': ROOM}})
-m = a.wait_for('已创建房间')
+m = a.wait_for(resp('create', room=ROOM))
 check('A 创建房间', m is not None, str(a.msgs))
 
 # B 加入房间（走 join_room 双房间加锁路径）
 b.send({'type': 'join', 'args': {'room': ROOM}})
-m = b.wait_for('已加入房间') or b.wait_for('已经在房间里')
+m = b.wait_for(resp('join', room=ROOM))
 check('B 加入房间(join_room)', m is not None, str(b.msgs))
 
 # A 把 B 踢出去（走 leave_room_passive）
 a.send({'type': 'kick', 'args': {'user': 'roombbbb'}})
-check('A 收到踢人成功', a.wait_for('已将 roombbbb 踢出房间') is not None, str(a.msgs))
-check('B 收到被踢通知(leave_room_passive)', b.wait_for('你已被踢出房间') is not None, str(b.msgs))
+check('A 收到踢人成功回执', a.wait_for(resp('kick', user='roombbbb')) is not None, str(a.msgs))
+check('B 收到被踢事件(leave_room_passive)', b.wait_for(ev('kicked', by='roomaaaa')) is not None, str(b.msgs))
 
-# A 主动离开（走 leave_room_initiative）
+# A 此刻独自在房间：房主一律禁止离开。
+# 回归点：旧代码条件是 member_count>1，单人房主能溜出去，
+# 留下 owner 在大厅的孤儿房，且 owner 再 join 自己房间会被拒（回不去）
+a.msgs.clear()
 a.send({'type': 'leave', 'args': {}})
-# B 已回到大厅，应收到 "roomaaaa 加入了大厅" 的广播
-check('B 收到 A 回大厅广播(leave_room_initiative)', b.wait_for('roomaaaa 加入了大厅') is not None, str(b.msgs))
+check('单人房主 leave 被拒绝', a.wait_for(err('leave', 'PERMISSION_DENIED')) is not None, str(a.msgs))
 
-# A 离开后再看房间列表，确认没卡死、服务正常响应
+# 被拒后 A 仍在房间内：房间内 list 返回成员列表（scope=members）且房主是 A
+a.msgs.clear()
 a.send({'type': 'list', 'args': {}})
-check('A 请求房间列表仍正常响应', a.wait_for('房间列表') is not None, str(a.msgs))
+check('房主被拒后仍在原房间(list=members, owner=roomaaaa)',
+      a.wait_for(resp('list', scope='members', owner='roomaaaa')) is not None, str(a.msgs))
+
+# B 重新进房，验证非房主主动离开（leave_room_initiative 正常路径）仍可用
+b.send({'type': 'join', 'args': {'room': ROOM}})
+check('B 重新加入房间', b.wait_for(resp('join', room=ROOM)) is not None, str(b.msgs))
+b.msgs.clear()
+b.send({'type': 'leave', 'args': {}})
+check('非房主 B 主动离开成功(leave_room_initiative)',
+      b.wait_for(resp('leave')) is not None, str(b.msgs))
+check('A 收到 B 离开广播(理由 left)',
+      a.wait_for(ev('member_leave', name='roombbbb', reason='left')) is not None, str(a.msgs))
+
+# C 创建第二个房间：房主 A 不能通过 join 换房离开自己的房间
+c.send({'type': 'create', 'args': {'room': ROOM2}})
+check('C 创建第二个房间', c.wait_for(resp('create', room=ROOM2)) is not None, str(c.msgs))
+a.msgs.clear()
+a.send({'type': 'join', 'args': {'room': ROOM2}})
+check('房主 A 通过 join 换房被拒绝', a.wait_for(err('join', 'PERMISSION_DENIED')) is not None, str(a.msgs))
+
+# 换房被拒后 A 仍在原房间
+a.msgs.clear()
+a.send({'type': 'list', 'args': {}})
+check('换房被拒后 A 仍在原房间(list=members, owner=roomaaaa)',
+      a.wait_for(resp('list', scope='members', owner='roomaaaa')) is not None, str(a.msgs))
 
 # ========== 休眠房间复活测试 ==========
-# A 新建一个房间后断开：房间无人在线 → 服务端解散（内存删除，数据库保留）
-ROOM2 = 'smrm%d' % (int(time.time()) + 1)
-a.send({'type': 'create', 'args': {'room': ROOM2}})
-check('A 创建休眠测试房间', a.wait_for('已创建房间 ' + ROOM2) is not None, str(a.msgs))
-a.close()
+# C 断开：第二个房间无人在线 → 服务端解散（内存删除，数据库保留）
+c.close()
 time.sleep(2)   # 等主循环发现断开并执行 cleanup 解散房间
 
 # B 加入休眠房间：内存查不到 → 查数据库 → revive_room_from_db 复活
 b.send({'type': 'join', 'args': {'room': ROOM2}})
-check('B 加入休眠房间成功(从数据库复活)', b.wait_for('已加入房间 ' + ROOM2) is not None, str(b.msgs))
+check('B 加入休眠房间成功(从数据库复活)',
+      b.wait_for(resp('join', room=ROOM2)) is not None, str(b.msgs))
 
-a.close(); b.close()
+# ========== 转让房主 / 解散房间 ==========
+# 此刻：A 是 ROOM 的房主且独自在房内；B 在 ROOM2（C 已离线）
+
+# 转让给不存在的用户 / 已离线用户，都必须是 NO_SUCH_USER
+a.msgs.clear()
+a.send({'type': 'transfer', 'args': {'user': 'nosuchuserzz'}})
+check('转让给不存在的用户被拒(NO_SUCH_USER)',
+      a.wait_for(err('transfer', 'NO_SUCH_USER')) is not None, str(a.msgs))
+
+a.msgs.clear()
+a.send({'type': 'transfer', 'args': {'user': 'roomcccc'}})
+check('转让给已离线用户被拒(NO_SUCH_USER)',
+      a.wait_for(err('transfer', 'NO_SUCH_USER')) is not None, str(a.msgs))
+
+# 转让给自己 / 非房主发起转让，都被拒
+a.msgs.clear()
+a.send({'type': 'transfer', 'args': {'user': 'roomaaaa'}})
+check('转让给自己被拒(CANNOT_TARGET_SELF)',
+      a.wait_for(err('transfer', 'CANNOT_TARGET_SELF')) is not None, str(a.msgs))
+
+# 房主独自一人在房里也能解散（与 leave 不同：单人房主 leave 被拒，dissolve 允许）
+a.msgs.clear()
+a.send({'type': 'dissolve', 'args': {}})
+check('房主独自在房内解散成功', a.wait_for(resp('dissolve', is_lobby=True)) is not None, str(a.msgs))
+check('A 自己也收到 room_dissolved',
+      a.wait_for(ev('room_dissolved', name=ROOM, by='roomaaaa')) is not None, str(a.msgs))
+
+# 房间已从数据库删除 → 同名房间可以立即重新创建（不用换名字）
+a.msgs.clear()
+a.send({'type': 'create', 'args': {'room': ROOM}})
+check('解散后同名房间可立即重新创建', a.wait_for(resp('create', room=ROOM)) is not None, str(a.msgs))
+
+# B 离开 ROOM2（C 离线，房间回到休眠）再加入 ROOM
+b.msgs.clear()
+b.send({'type': 'leave', 'args': {}})
+check('B 离开休眠中的 ROOM2 回大厅', b.wait_for(resp('leave')) is not None, str(b.msgs))
+b.send({'type': 'join', 'args': {'room': ROOM}})
+check('B 加入新 ROOM', b.wait_for(resp('join', room=ROOM)) is not None, str(b.msgs))
+
+b.msgs.clear()
+b.send({'type': 'transfer', 'args': {'user': 'roomaaaa'}})
+check('非房主 B 转让被拒(PERMISSION_DENIED)',
+      b.wait_for(err('transfer', 'PERMISSION_DENIED')) is not None, str(b.msgs))
+b.msgs.clear()
+b.send({'type': 'dissolve', 'args': {}})
+check('非房主 B 解散被拒(PERMISSION_DENIED)',
+      b.wait_for(err('dissolve', 'PERMISSION_DENIED')) is not None, str(b.msgs))
+
+# A 转让给 B：房内所有人都收到 owner_changed
+a.msgs.clear(); b.msgs.clear()
+a.send({'type': 'transfer', 'args': {'user': 'roombbbb'}})
+check('A 转让房主成功', a.wait_for(resp('transfer', user='roombbbb')) is not None, str(a.msgs))
+check('A 收到 owner_changed',
+      a.wait_for(ev('owner_changed', old_owner='roomaaaa', new_owner='roombbbb')) is not None, str(a.msgs))
+check('B 收到 owner_changed',
+      b.wait_for(ev('owner_changed', old_owner='roomaaaa', new_owner='roombbbb')) is not None, str(b.msgs))
+
+# 转让后 A 降为普通成员：A 再解散应被拒
+a.msgs.clear()
+a.send({'type': 'dissolve', 'args': {}})
+check('转让后原房主 A 解散被拒(已是普通成员)',
+      a.wait_for(err('dissolve', 'PERMISSION_DENIED')) is not None, str(a.msgs))
+
+# 新房主 B 解散：房内所有人（含发起者）都收到 room_dissolved
+a.msgs.clear(); b.msgs.clear()
+b.send({'type': 'dissolve', 'args': {}})
+check('B 解散房间成功', b.wait_for(resp('dissolve', is_lobby=True)) is not None, str(b.msgs))
+check('A 收到 room_dissolved', a.wait_for(ev('room_dissolved', name=ROOM, by='roombbbb')) is not None, str(a.msgs))
+check('B 收到 room_dissolved', b.wait_for(ev('room_dissolved', name=ROOM, by='roombbbb')) is not None, str(b.msgs))
+
+# 解散后双方都已回到大厅
+a.msgs.clear(); b.msgs.clear()
+a.send({'type': 'list', 'args': {}})
+check('解散后 A 回大厅(list=rooms)', a.wait_for(resp('list', scope='rooms')) is not None, str(a.msgs))
+b.send({'type': 'list', 'args': {}})
+check('解散后 B 回大厅(list=rooms)', b.wait_for(resp('list', scope='rooms')) is not None, str(b.msgs))
+
+# 已解散的房间不在大厅房间列表里
+a.msgs.clear()
+a.send({'type': 'list', 'args': {}})
+m = a.wait_for(resp('list', scope='rooms'))
+names = [r.get('name') for r in ((m or {}).get('data') or {}).get('rooms', [])]
+check('已解散的 ROOM 不在房间列表中', m is not None and ROOM not in names, str(a.msgs))
+
+check('无坏帧（所有行均为合法 JSON）', a.bad_frames + b.bad_frames == 0,
+      'bad=%d' % (a.bad_frames + b.bad_frames))
+
+a.close(); b.close(); c.close()
 print('ALL PASS')
