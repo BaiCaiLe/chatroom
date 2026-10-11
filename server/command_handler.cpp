@@ -372,8 +372,15 @@ static int cmd_info(int idx, const json& args) {
         pwd = rooms[room_id].password;
     }
 
-    resp_ok_fd(fd, "info", {{"name", name}, {"topic", topic},
-                            {"locked", locked_val}, {"password", pwd}});
+    // 房主/管理员可见真实密码；普通成员只告知"有没有密码"，不泄露内容。
+    // 权限判断必须在房间锁释放后做（is_room_owner/is_room_admin 内部自己加锁）
+    if (is_room_owner(room_id, idx) || is_room_admin(room_id, idx)) {
+        resp_ok_fd(fd, "info", {{"name", name}, {"topic", topic},
+                                {"locked", locked_val}, {"password", pwd}});
+    } else {
+        resp_ok_fd(fd, "info", {{"name", name}, {"topic", topic},
+                                {"locked", locked_val}, {"has_password", !pwd.empty()}});
+    }
     return 0;
 }
 
@@ -385,22 +392,51 @@ static int cmd_setadmin(int idx, const json& args) {
     if (fd == -1) return 0;
 
     int room_id = get_current_room_id(idx);
-    if (is_room_owner(room_id, idx) && args.contains("user")) {
-        int target_uid = get_uid_by_username(args["user"]);
-        if (target_uid == -1) {
-            resp_err_fd(fd, "setadmin", errc::NO_SUCH_USER, "用户不存在");
-            return 0;
-        }
-        {
-            std::shared_lock<std::shared_mutex> rooms_lock(rooms_mtx);
-            std::unique_lock<std::shared_mutex> room_lock(rooms[room_id].mtx);
-            rooms[room_id].admins_uid.insert(target_uid);
-        }
-        DatabaseHandler::getInstance().addAdmin(room_id, target_uid);
-        resp_ok_fd(fd, "setadmin", {{"user", args["user"].get<std::string>()}});
-    } else {
-        resp_err_fd(fd, "setadmin", errc::PERMISSION_DENIED, "状态错误，无法设置管理员");
+    if (room_id == defaultRoomId) {
+        resp_err_fd(fd, "setadmin", errc::NOT_IN_ROOM, "大厅没有管理员可设置");
+        return 0;
     }
+    if (!args.contains("user") || args["user"].get<std::string>().empty()) {
+        resp_err_fd(fd, "setadmin", errc::PARAM_ERROR, "请指定要设置为管理员的用户");
+        return 0;
+    }
+    if (!is_room_owner(room_id, idx)) {
+        resp_err_fd(fd, "setadmin", errc::PERMISSION_DENIED, "只有房主能设置管理员");
+        return 0;
+    }
+
+    std::string target = args["user"];
+    int target_uid = get_uid_by_username(target);
+    if (target_uid == -1) {
+        resp_err_fd(fd, "setadmin", errc::NO_SUCH_USER, "用户不存在");
+        return 0;
+    }
+    if (target_uid == idx) {
+        resp_err_fd(fd, "setadmin", errc::CANNOT_TARGET_SELF, "房主本身就有全部权限，无需再设管理员");
+        return 0;
+    }
+    // 必须是本房间成员（离线固定成员也算，方便房主给暂时掉线的人授权）。
+    // 不加这条的话可以把别的房间的人设成本房管理员，留下脏数据
+    if (!is_room_member(room_id, target_uid)) {
+        resp_err_fd(fd, "setadmin", errc::NO_SUCH_USER, "该用户不在你的房间");
+        return 0;
+    }
+
+    // 先写库再改内存（同 cmd_topic / transfer_owner 的次序），避免库失败但内存已生效
+    if (!DatabaseHandler::getInstance().addAdmin(room_id, target_uid)) {
+        resp_err_fd(fd, "setadmin", errc::DB_ERROR, "设置管理员失败，请稍后再试");
+        return 0;
+    }
+    {
+        std::shared_lock<std::shared_mutex> rooms_lock(rooms_mtx);
+        std::unique_lock<std::shared_mutex> room_lock(rooms[room_id].mtx);
+        rooms[room_id].admins_uid.insert(target_uid);
+    }
+
+    resp_ok_fd(fd, "setadmin", {{"user", target}});
+    // 全房广播（含发起者）：提示统一由事件渲染，response 不再单独提示，避免出两条
+    event_room(room_id, "admin_changed",
+               {{"user", target}, {"is_admin", true}, {"by", get_name_of(idx)}}, -1);
     return 0;
 }
 
@@ -412,22 +448,47 @@ static int cmd_unsetadmin(int idx, const json& args) {
     if (fd == -1) return 0;
 
     int room_id = get_current_room_id(idx);
-    if (is_room_owner(room_id, idx) && args.contains("user")) {
-        int target_uid = get_uid_by_username(args["user"]);
-        if (target_uid == -1) {
-            resp_err_fd(fd, "unsetadmin", errc::NO_SUCH_USER, "用户不存在");
-            return 0;
-        }
-        {
-            std::shared_lock<std::shared_mutex> rooms_lock(rooms_mtx);
-            std::unique_lock<std::shared_mutex> room_lock(rooms[room_id].mtx);
-            rooms[room_id].admins_uid.erase(target_uid);
-        }
-        DatabaseHandler::getInstance().removeAdmin(room_id, target_uid);
-        resp_ok_fd(fd, "unsetadmin", {{"user", args["user"].get<std::string>()}});
-    } else {
-        resp_err_fd(fd, "unsetadmin", errc::PERMISSION_DENIED, "状态错误，无法取消管理员");
+    if (room_id == defaultRoomId) {
+        resp_err_fd(fd, "unsetadmin", errc::NOT_IN_ROOM, "大厅没有管理员可取消");
+        return 0;
     }
+    if (!args.contains("user") || args["user"].get<std::string>().empty()) {
+        resp_err_fd(fd, "unsetadmin", errc::PARAM_ERROR, "请指定要取消管理员的用户");
+        return 0;
+    }
+    if (!is_room_owner(room_id, idx)) {
+        resp_err_fd(fd, "unsetadmin", errc::PERMISSION_DENIED, "只有房主能取消管理员");
+        return 0;
+    }
+
+    std::string target = args["user"];
+    int target_uid = get_uid_by_username(target);
+    if (target_uid == -1) {
+        resp_err_fd(fd, "unsetadmin", errc::NO_SUCH_USER, "用户不存在");
+        return 0;
+    }
+    if (target_uid == idx) {
+        resp_err_fd(fd, "unsetadmin", errc::CANNOT_TARGET_SELF, "房主不是管理员，无需取消");
+        return 0;
+    }
+    if (!is_room_member(room_id, target_uid)) {
+        resp_err_fd(fd, "unsetadmin", errc::NO_SUCH_USER, "该用户不在你的房间");
+        return 0;
+    }
+
+    if (!DatabaseHandler::getInstance().removeAdmin(room_id, target_uid)) {
+        resp_err_fd(fd, "unsetadmin", errc::DB_ERROR, "取消管理员失败，请稍后再试");
+        return 0;
+    }
+    {
+        std::shared_lock<std::shared_mutex> rooms_lock(rooms_mtx);
+        std::unique_lock<std::shared_mutex> room_lock(rooms[room_id].mtx);
+        rooms[room_id].admins_uid.erase(target_uid);
+    }
+
+    resp_ok_fd(fd, "unsetadmin", {{"user", target}});
+    event_room(room_id, "admin_changed",
+               {{"user", target}, {"is_admin", false}, {"by", get_name_of(idx)}}, -1);
     return 0;
 }
 

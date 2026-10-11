@@ -200,6 +200,143 @@ check('B 离开休眠中的 ROOM2 回大厅', b.wait_for(resp('leave')) is not N
 b.send({'type': 'join', 'args': {'room': ROOM}})
 check('B 加入新 ROOM', b.wait_for(resp('join', room=ROOM)) is not None, str(b.msgs))
 
+# ========== info 密码按权限分级 ==========
+# 房主设密码：此后房主/管理员可见明文，普通成员只见 has_password
+a.msgs.clear()
+a.send({'type': 'psw', 'args': {'password': 'pw1234'}})
+check('A(房主) 设置房间密码', a.wait_for(resp('psw')) is not None, str(a.msgs))
+
+a.msgs.clear()
+a.send({'type': 'info', 'args': {}})
+check('房主 info 可见真实密码', a.wait_for(resp('info', name=ROOM, password='pw1234')) is not None, str(a.msgs))
+
+b.msgs.clear()
+b.send({'type': 'info', 'args': {}})
+m = b.wait_for(resp('info', name=ROOM, has_password=True))
+check('普通成员 info 只有 has_password(无 password 字段)',
+      m is not None and 'password' not in (m.get('data') or {}), str(b.msgs))
+
+# A 把 B 设为管理员：管理员也可见明文
+a.msgs.clear()
+a.send({'type': 'setadmin', 'args': {'user': 'roombbbb'}})
+check('A 设 B 为管理员', a.wait_for(resp('setadmin', user='roombbbb')) is not None, str(a.msgs))
+b.msgs.clear()
+b.send({'type': 'info', 'args': {}})
+check('管理员 info 可见真实密码',
+      b.wait_for(resp('info', name=ROOM, password='pw1234')) is not None, str(b.msgs))
+
+# 收尾：撤管理员 + 清密码，不影响后面的转让/解散用例
+a.msgs.clear()
+a.send({'type': 'unsetadmin', 'args': {'user': 'roombbbb'}})
+check('A 取消 B 管理员', a.wait_for(resp('unsetadmin', user='roombbbb')) is not None, str(a.msgs))
+a.msgs.clear()
+a.send({'type': 'psw', 'args': {'password': ''}})
+check('A 清空房间密码', a.wait_for(resp('psw')) is not None, str(a.msgs))
+
+# ========== 管理员体系 ==========
+# 此刻：A 是 ROOM 房主，B 是普通成员，房间无密码
+
+# 设管理员：回执 + 全房广播 admin_changed（含发起者自己，提示统一由事件渲染）
+a.msgs.clear(); b.msgs.clear()
+a.send({'type': 'setadmin', 'args': {'user': 'roombbbb'}})
+check('A 设 B 为管理员', a.wait_for(resp('setadmin', user='roombbbb')) is not None, str(a.msgs))
+check('A 收到 admin_changed(is_admin=true)',
+      a.wait_for(ev('admin_changed', user='roombbbb', is_admin=True)) is not None, str(a.msgs))
+check('B 收到 admin_changed(is_admin=true)',
+      b.wait_for(ev('admin_changed', user='roombbbb', is_admin=True)) is not None, str(b.msgs))
+
+# list 应答带 admins 名单（客户端靠它标注"(管理员)"并控制按钮可用性）
+b.msgs.clear()
+b.send({'type': 'list', 'args': {}})
+m = b.wait_for(resp('list', scope='members', owner='roomaaaa'))
+admins = ((m or {}).get('data') or {}).get('admins') or []
+check('list 应答的 admins 含 B', m is not None and 'roombbbb' in admins, str(b.msgs))
+
+# 非法设置：不存在的用户 / 设自己 / 不在本房间的人 / 缺参数
+a.msgs.clear()
+a.send({'type': 'setadmin', 'args': {'user': 'nosuchuserzz'}})
+check('设不存在的用户为管理员被拒(NO_SUCH_USER)',
+      a.wait_for(err('setadmin', 'NO_SUCH_USER')) is not None, str(a.msgs))
+a.msgs.clear()
+a.send({'type': 'setadmin', 'args': {'user': 'roomaaaa'}})
+check('房主设自己为管理员被拒(CANNOT_TARGET_SELF)',
+      a.wait_for(err('setadmin', 'CANNOT_TARGET_SELF')) is not None, str(a.msgs))
+a.msgs.clear()
+a.send({'type': 'setadmin', 'args': {'user': 'roomcccc'}})
+check('设不在本房间的人为管理员被拒(NO_SUCH_USER)',
+      a.wait_for(err('setadmin', 'NO_SUCH_USER')) is not None, str(a.msgs))
+a.msgs.clear()
+a.send({'type': 'setadmin', 'args': {}})
+check('setadmin 缺参数被拒(PARAM_ERROR)',
+      a.wait_for(err('setadmin', 'PARAM_ERROR')) is not None, str(a.msgs))
+
+# 管理员没有"设管理员"的权力（只有房主有）
+b.msgs.clear()
+b.send({'type': 'setadmin', 'args': {'user': 'roomaaaa'}})
+check('管理员 B 设管理员被拒(PERMISSION_DENIED)',
+      b.wait_for(err('setadmin', 'PERMISSION_DENIED')) is not None, str(b.msgs))
+
+# 管理员的权力边界：能改主题；不能踢房主、不能改房间密码
+b.msgs.clear()
+b.send({'type': 'topic', 'args': {'topic': 'admin-topic'}})
+check('管理员 B 设置主题成功', b.wait_for(resp('topic', topic='admin-topic')) is not None, str(b.msgs))
+b.msgs.clear()
+b.send({'type': 'kick', 'args': {'user': 'roomaaaa'}})
+check('管理员 B 踢房主被拒(PERMISSION_DENIED)',
+      b.wait_for(err('kick', 'PERMISSION_DENIED')) is not None, str(b.msgs))
+b.msgs.clear()
+b.send({'type': 'psw', 'args': {'password': 'pw9999'}})
+check('管理员 B 改房间密码被拒(PERMISSION_DENIED)',
+      b.wait_for(err('psw', 'PERMISSION_DENIED')) is not None, str(b.msgs))
+
+# 撤管理员：回执 + 广播 is_admin=false + list 名单同步更新
+a.msgs.clear(); b.msgs.clear()
+a.send({'type': 'unsetadmin', 'args': {'user': 'roombbbb'}})
+check('A 撤销 B 的管理员', a.wait_for(resp('unsetadmin', user='roombbbb')) is not None, str(a.msgs))
+check('B 收到 admin_changed(is_admin=false)',
+      b.wait_for(ev('admin_changed', user='roombbbb', is_admin=False)) is not None, str(b.msgs))
+b.msgs.clear()
+b.send({'type': 'list', 'args': {}})
+m = b.wait_for(resp('list', scope='members'))
+admins = ((m or {}).get('data') or {}).get('admins') or []
+check('撤销后 list 的 admins 不再含 B', m is not None and 'roombbbb' not in admins, str(b.msgs))
+
+# 撤销后权限立即回收：B 再改主题应被拒
+b.msgs.clear()
+b.send({'type': 'topic', 'args': {'topic': 'B-not-admin-anymore'}})
+check('撤销管理员后 B 改主题被拒(PERMISSION_DENIED)',
+      b.wait_for(err('topic', 'PERMISSION_DENIED')) is not None, str(b.msgs))
+
+# 管理员身份不跨"离开房间"残留：
+# 回归点——旧代码只删内存 admins_uid，数据库 room_admins 行留着，
+# 房间休眠后复活会把早已离开的人恢复成管理员
+a.msgs.clear()
+a.send({'type': 'setadmin', 'args': {'user': 'roombbbb'}})
+check('A 再次设 B 为管理员', a.wait_for(resp('setadmin', user='roombbbb')) is not None, str(a.msgs))
+b.msgs.clear()
+b.send({'type': 'leave', 'args': {}})
+check('管理员 B 主动离开房间', b.wait_for(resp('leave')) is not None, str(b.msgs))
+a.msgs.clear()
+a.send({'type': 'list', 'args': {}})
+m = a.wait_for(resp('list', scope='members'))
+admins = ((m or {}).get('data') or {}).get('admins') or []
+check('B 离开后 admins 名单不再含 B', m is not None and 'roombbbb' not in admins, str(a.msgs))
+
+# B 重新进房：不该自动恢复管理员身份
+b.msgs.clear()
+b.send({'type': 'join', 'args': {'room': ROOM}})
+check('B 重新加入 ROOM', b.wait_for(resp('join', room=ROOM)) is not None, str(b.msgs))
+b.msgs.clear()
+b.send({'type': 'list', 'args': {}})
+m = b.wait_for(resp('list', scope='members'))
+admins = ((m or {}).get('data') or {}).get('admins') or []
+check('B 重新进房后不是管理员（身份不复活）',
+      m is not None and 'roombbbb' not in admins, str(b.msgs))
+b.msgs.clear()
+b.send({'type': 'topic', 'args': {'topic': 'B-try-again'}})
+check('重新进房的 B 改主题仍被拒(PERMISSION_DENIED)',
+      b.wait_for(err('topic', 'PERMISSION_DENIED')) is not None, str(b.msgs))
+
 b.msgs.clear()
 b.send({'type': 'transfer', 'args': {'user': 'roomaaaa'}})
 check('非房主 B 转让被拒(PERMISSION_DENIED)',

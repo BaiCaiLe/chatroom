@@ -194,19 +194,29 @@ void dispatch(const QJsonObject &m) {
     "scope":"members","room":"rm1",
     "online":["tom","jerry"],
     "all":["tom","jerry","spike"],
-    "owner":"tom"}}
+    "owner":"tom",
+    "admins":["jerry"]}}
 ```
-- `online` 在线成员、`all` 全体成员（含离线，来自数据库）、`owner` 房主名
+- `online` 在线成员、`all` 全体成员（含离线，来自数据库）、`owner` 房主名、`admins` 管理员名（含离线）
+- `admins` 与 `owner` 互斥：房主不会出现在 `admins` 里（转让房主时会清掉他的管理员身份）
+- 客户端用 `owner` + `admins` 决定角色按钮是否可用（踢人 / 设撤管理员 / 转让 / 解散 / 改主题 / 改密码 / 锁定）；
+  收到 `admin_changed` event 后应重新发一次 `list` 刷新
+- `admins` 来自数据库而非内存名字表，所以本次进程没登录过的离线管理员也能显示成正确用户名
 
 ### 3.9 `info` 当前房间信息
 
 请求：`{"type":"info","args":{}}`
 
-成功：
+成功（**房主/管理员**视角，可见真实密码）：
 ```json
 {"data":{"name":"rm1","topic":"聊天","locked":true,"password":"123"}}
 ```
-> 注意：`password` 当前为明文返回（已知产品化遗留项）。
+
+成功（**普通成员**视角，只有"有没有"，没有内容）：
+```json
+{"data":{"name":"rm1","topic":"聊天","locked":true,"has_password":true}}
+```
+> 客户端按 `data` 里有没有 `password` 字段分支：有则显示内容（空串表示未设置），没有则看 `has_password`。
 
 ### 3.10 房主/管理命令
 
@@ -215,10 +225,24 @@ void dispatch(const QJsonObject &m) {
 | `psw` 设置房间密码 | `{"password":"123"}` | `{}` | `PERMISSION_DENIED`（非房主） |
 | `lock` 锁/解锁房间 | `{"lock":"on"}` 或 `"off"` | `{"locked":true}` | `PARAM_ERROR`、`PERMISSION_DENIED`（非房主） |
 | `topic` 设置主题 | `{"topic":"..."}` | `{"topic":"..."}` | `DB_ERROR`、`PERMISSION_DENIED`（非房主/管理员） |
-| `setadmin` 设管理员 | `{"user":"jerry"}` | `{"user":"jerry"}` | `NO_SUCH_USER`、`PERMISSION_DENIED`（非房主） |
+| `setadmin` 设管理员 | `{"user":"jerry"}` | `{"user":"jerry"}` | `NOT_IN_ROOM`（在大厅）、`PARAM_ERROR`（没带 user）、`PERMISSION_DENIED`（非房主）、`NO_SUCH_USER`（用户不存在 / 不在本房间）、`CANNOT_TARGET_SELF`（目标是房主自己）、`DB_ERROR` |
 | `unsetadmin` 取消管理员 | `{"user":"jerry"}` | `{"user":"jerry"}` | 同上 |
 | `transfer` 转让房主 | `{"user":"jerry"}` | `{"user":"jerry"}` | `NOT_IN_ROOM`（在大厅）、`CANNOT_TARGET_SELF`、`NO_SUCH_USER`（对方不存在 / 不在本房间 / 已离线）、`PERMISSION_DENIED`（非房主）、`DB_ERROR` |
 | `dissolve` 解散房间 | `{}` | `{"is_lobby":true}` | `NOT_IN_ROOM`（在大厅）、`PERMISSION_DENIED`（非房主）、`DB_ERROR` |
+
+**设管理员 / 取消管理员**：只有房主能操作，目标必须是**本房间成员**（离线的固定成员也算，方便房主给暂时掉线的人授权）。
+成功后房间内**所有人（含发起者）**都收到 `admin_changed` event，提示统一用这个 event 渲染（response 不再单独提示）。
+成员离开房间（主动离开 / 被踢 / 房间解散）时，其管理员身份一并失效，重新进房**不会**恢复。
+
+**权限对照**（服务端强制校验，客户端只是同步禁用按钮）：
+
+| 操作 | 房主 | 管理员 | 普通成员 |
+|---|---|---|---|
+| `topic` 改主题 | ✅ | ✅ | ❌ |
+| `kick` 踢人 | ✅ 任何人 | ✅ 仅普通成员（不能踢房主/其他管理员） | ❌ |
+| `psw` 改房间密码、`lock` 锁房 | ✅ | ❌ | ❌ |
+| `setadmin` / `unsetadmin` / `transfer` / `dissolve` | ✅ | ❌ | ❌ |
+| `info` 看真实房间密码 | ✅ | ✅ | ❌ 只返回 `has_password` |
 
 **转让房主**：老房主降为普通成员，新房主接管（新房主的管理员身份被清掉，房主身份本身已覆盖管理员权限）。
 成功后房间内**所有人（含发起者）**都收到 `owner_changed` event，提示统一用这个 event 渲染（response 不再单独提示）。
@@ -261,6 +285,7 @@ void dispatch(const QJsonObject &m) {
 | `member_leave` | `name, reason`（`"left"`/`"kicked"`） | 有人离开你所在房间 |
 | `kicked` | `by`（操作者名） | 你被踢出房间（之后你会收到大厅视角的后续消息） |
 | `owner_changed` | `old_owner, new_owner` | 你所在房间的房主发生转让（房间内所有人都收到，含发起者） |
+| `admin_changed` | `user, is_admin, by`（被改的人、true=授予/false=撤销、操作者房主名） | 你所在房间有人被授予/撤销管理员（房间内所有人都收到，含发起者）。收到后应重新 `list` 刷新成员标签和角色按钮 |
 | `room_dissolved` | `name, by`（房名、房主名） | 房间被解散。房内成员：先被移回大厅再收到；大厅其他人：收到一条通知 |
 | `private_msg` | `from, text` | 有人私聊你 |
 | `room_created` | `creator, room` | 大厅里有人创建了新房间 |
@@ -292,10 +317,10 @@ void dispatch(const QJsonObject &m) {
 | `ROOM_FULL` | 房间已满 |
 | `ALREADY_IN_ROOM` | 已在目标房间 |
 | `NOT_IN_LOBBY` | 需先回大厅才能创建房间 |
-| `NOT_IN_ROOM` | 已在大厅，无法 leave |
+| `NOT_IN_ROOM` | 已在大厅，无法 leave / transfer / dissolve / setadmin |
 | `PERMISSION_DENIED` | 权限不足（非房主/管理员等） |
-| `CANNOT_TARGET_SELF` | 不能踢/私聊自己 |
-| `NO_SUCH_USER` | 目标用户不存在或不在线 |
+| `CANNOT_TARGET_SELF` | 目标是自己：不能踢/私聊自己，房主也不能把自己设成管理员 |
+| `NO_SUCH_USER` | 目标用户不存在、不在线，或不在本房间 |
 | `DB_ERROR` | 服务端数据库操作失败 |
 | `SERVER_FULL` | 聊天室已满 |
 
@@ -362,6 +387,24 @@ void dispatch(const QJsonObject &m) {
 
 - 解散后房间名立即可以重新 `create`（内存与数据库都已删除）
 - 房内**离线**成员不会被推送事件，下次登录时因房间不存在而降级回大厅（见 3.1 `auth`）
+
+### 6.5 设 / 撤管理员
+
+```
+（房主 tom 执行 setadmin {user:"jerry"}）
+  │  response setadmin ok {user:"jerry"}   │
+  │◀─────────────────────────────────────│
+  │  event admin_changed                   │  ← 房间内所有人（含 tom）都收到
+  │  {user:"jerry",is_admin:true,by:"tom"} │
+  │◀─────────────────────────────────────│
+  │  request list                          │  ← 客户端收到 event 后主动刷新
+  │◀─────────────────────────────────────│
+  │  response list {admins:["jerry"],...}  │  ← 成员标签、角色按钮据此更新
+  │◀─────────────────────────────────────│
+```
+
+- 撤销同理，只是 `is_admin:false`
+- `response` 与 `event` 都会到，**提示只用 event 渲染一次**，否则界面上会出现两条重复的系统消息
 
 ---
 

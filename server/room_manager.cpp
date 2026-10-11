@@ -525,15 +525,25 @@ json get_room_member_list(int room_id) {
     std::vector<std::string> all_members;
     DatabaseHandler::getInstance().getRoomAllMemberNames(room_id, all_members);
 
+    // 管理员名单也查库（含离线管理员）：内存 admins_uid 只存 uid，
+    // 而 get_name_of 是内存名字表，本次进程没登录过的用户会查成空串
+    std::vector<std::string> admin_names;
+    DatabaseHandler::getInstance().getRoomAdminNames(room_id, admin_names);
+
     json online = json::array();
     for (int uid : online_uids) {
         online.push_back(get_name_of(uid));
+    }
+    json admins = json::array();
+    for (const std::string& admin_name : admin_names) {
+        admins.push_back(admin_name);
     }
     return json{{"scope", "members"},
                 {"room", room_name},
                 {"online", online},
                 {"all", all_members},
-                {"owner", owner_name}};
+                {"owner", owner_name},
+                {"admins", admins}};
 }
 
 // ============================================================

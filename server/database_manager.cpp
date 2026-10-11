@@ -521,6 +521,17 @@ bool DatabaseHandler::moveUserToRoom(int uid, int fromRoomId, int toRoomId) {
         pstmtRemove->setInt(2, uid);
         pstmtRemove->executeUpdate();
 
+        // 2.1 一并撤销原房间的管理员身份。
+        // 内存里离开房间时就 erase 了 admins_uid，库里的行不删就会残留：
+        // 房间休眠后复活会从 room_admins 把这个早已不在房里的人恢复成管理员，
+        // 同一个人"离开后再进来"是否还是管理员，取决于房间中间有没有休眠过
+        std::unique_ptr<sql::PreparedStatement> pstmtUnadmin(
+            conn->prepareStatement("DELETE FROM room_admins WHERE room_id = ? AND user_id = ?")
+        );
+        pstmtUnadmin->setInt(1, fromRoomId);
+        pstmtUnadmin->setInt(2, uid);
+        pstmtUnadmin->executeUpdate();
+
         // 3. 加入新房间（固定成员）
         std::unique_ptr<sql::PreparedStatement> pstmtAdd(
             conn->prepareStatement("INSERT IGNORE INTO room_members (room_id, user_id) VALUES (?, ?)")
@@ -797,6 +808,33 @@ bool DatabaseHandler::getRoomAllMemberNames(int roomId, std::vector<std::string>
         return true;
     } catch (const sql::SQLException& e) {
         std::cerr << "[Database] getRoomAllMemberNames 失败: " << e.what() << std::endl;
+        return false;
+    }
+}
+
+//  获取房间所有管理员的用户名（含离线）
+//  不能用 get_name_of(uid)：那是内存名字表，本次进程没登录过的用户查不到，
+//  离线管理员会显示成空串。这里和 all 成员列表一样直接查库。
+bool DatabaseHandler::getRoomAdminNames(int roomId, std::vector<std::string>& outNames) {
+    try {
+        sql::Connection* conn = getThreadLocalConnection();
+        if (!conn) return false;
+
+        outNames.clear();
+        std::unique_ptr<sql::PreparedStatement> pstmt(
+            conn->prepareStatement(
+                "SELECT u.name FROM room_admins ra JOIN users u ON ra.user_id = u.uid WHERE ra.room_id = ?"
+            )
+        );
+        pstmt->setInt(1, roomId);
+        std::unique_ptr<sql::ResultSet> res(pstmt->executeQuery());
+
+        while (res->next()) {
+            outNames.push_back(res->getString("name"));
+        }
+        return true;
+    } catch (const sql::SQLException& e) {
+        std::cerr << "[Database] getRoomAdminNames 失败: " << e.what() << std::endl;
         return false;
     }
 }
