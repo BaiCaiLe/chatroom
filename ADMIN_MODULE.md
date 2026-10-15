@@ -226,7 +226,6 @@ bash run_smoke.sh   →  ALL PASS（73 项检查：基础 7 + 房间流转 66）
 
 | 项 | 位置 | 说明 |
 |---|---|---|
-| `owner_name` 用 `get_name_of` | `room_manager.cpp:397`、`535` | 与问题 4 同源：房主若本次进程未登录过，`list` 的 `owner` 会是空串。管理员名单已改走查库，房主名和 `online` 列表还没有 |
 | `updateUserRoom` 日志误报 | `database_manager.cpp:164` | MySQL 把值改成同一个值时 `affected_rows = 0`，于是打出 `[Database] 未找到 uid=N 的用户`。调用方 `server.cpp:106` 忽略返回值，功能无影响，纯噪音（冒烟测试尾部那条就是它） |
 | `args[...].get<std::string>()` 类型不符会抛异常 | 所有 `cmd_*` | 客户端传 `{"user":123}` 这类错类型参数时的行为未验证；`handle_packet` 是否有兜底 try/catch 也还没确认 |
 | 登录密码明文存库 | 数据库 `users` 表 | 待做哈希（bcrypt/argon2） |

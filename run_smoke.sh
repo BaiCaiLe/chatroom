@@ -14,8 +14,20 @@ RC1=$?
 echo '=== 房间流转测试（create/join/kick/leave）==='
 python3 /home/le/chatroom/smoke_test_rooms.py
 RC2=$?
+echo '=== 房主名查库测试（setup：建房休眠）==='
+python3 /home/le/chatroom/smoke_test_owner.py setup
+RC3=$?
+# 重启服务器但不清理数据库：房间只在库里，内存已清空，用来模拟"重启后复活房间"
+kill $SRV 2>/dev/null
+sleep 0.5
+./chat_server > /tmp/server.log 2>&1 &
+SRV=$!
+sleep 1.5
+echo '=== 房主名查库测试（verify：复活后 owner 字段）==='
+python3 /home/le/chatroom/smoke_test_owner.py verify
+RC4=$?
 kill $SRV 2>/dev/null
 sleep 0.5
 echo '--- server.log 尾部 ---'
 tail -4 /tmp/server.log
-[ $RC1 -eq 0 ] && [ $RC2 -eq 0 ]
+[ $RC1 -eq 0 ] && [ $RC2 -eq 0 ] && [ $RC3 -eq 0 ] && [ $RC4 -eq 0 ]

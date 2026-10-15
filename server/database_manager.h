@@ -74,6 +74,8 @@ public:
     bool getRoomAllMemberNames(int roomId, std::vector<std::string>& outNames);
     //获取房间所有管理员的用户名（含离线，供 list 应答展示；内存里的 admins_uid 只有 uid）
     bool getRoomAdminNames(int roomId, std::vector<std::string>& outNames);
+    //获取房间房主的用户名（含离线，供 list 应答展示；与上者同一个坑——内存名字表只认识本次进程登录过的人）
+    bool getRoomOwnerName(int roomId, std::string& outName);
     // 根据 uid 获取用户当前所在的房间 ID（失败返回 -1）
     int getUserCurrentRoom(int uid);
 

@@ -502,9 +502,10 @@ void broadcast_to_room(int room_id, const std::string& msg, int exclude_uid) {
 // 获取房间成员列表（读操作）
 // ============================================================
 json get_room_member_list(int room_id) {
-    // 锁内只抄快照（在线 uid 列表 + 房名 + 房主名），DB 查询移到锁外（慢操作不得持锁）
+    // 锁内只抄快照（在线 uid 列表 + 房名 + 房主 uid），DB 查询移到锁外（慢操作不得持锁）
     std::vector<int> online_uids;
-    std::string room_name, owner_name;
+    std::string room_name;
+    int owner_uid = -1;
     bool found = false;
     {
         std::shared_lock<std::shared_mutex> rooms_lock(rooms_mtx);
@@ -515,12 +516,17 @@ json get_room_member_list(int room_id) {
             room_name = it->second.name;
             online_uids.assign(it->second.online_members_uid.begin(),
                                it->second.online_members_uid.end());
-            owner_name = get_name_of(it->second.owner_uid);
+            owner_uid = it->second.owner_uid;
         }
     }
     if (!found) {
         return json{{"scope", "members"}, {"error", "ROOM_NOT_FOUND"}};
     }
+
+    // 房主名查库（含离线房主）：get_name_of 是内存名字表，本次进程没登录过的用户会查成空串，
+    // 而复活房间（重启后 join）时房主可能一直没上线，owner 字段就丢了
+    std::string owner_name;
+    DatabaseHandler::getInstance().getRoomOwnerName(room_id, owner_name);
 
     std::vector<std::string> all_members;
     DatabaseHandler::getInstance().getRoomAllMemberNames(room_id, all_members);

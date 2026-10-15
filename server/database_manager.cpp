@@ -839,6 +839,34 @@ bool DatabaseHandler::getRoomAdminNames(int roomId, std::vector<std::string>& ou
     }
 }
 
+//  获取房间房主的用户名（含离线）
+//  与 getRoomAdminNames 同一个坑：get_name_of 是内存名字表，
+//  服务器重启后房主还没登录过会查成空串，list 应答的 owner 字段就没了
+bool DatabaseHandler::getRoomOwnerName(int roomId, std::string& outName) {
+    try {
+        sql::Connection* conn = getThreadLocalConnection();
+        if (!conn) return false;
+
+        outName.clear();
+        std::unique_ptr<sql::PreparedStatement> pstmt(
+            conn->prepareStatement(
+                "SELECT u.name FROM rooms r JOIN users u ON r.owner_uid = u.uid WHERE r.id = ?"
+            )
+        );
+        pstmt->setInt(1, roomId);
+        std::unique_ptr<sql::ResultSet> res(pstmt->executeQuery());
+
+        if (res->next()) {
+            outName = res->getString("name");
+            return true;
+        }
+        return false;   // 房间不在库里（大厅 id=0 不在 rooms 表）→ 名字留空，同 getRoomAdminNames 的失败语义
+    } catch (const sql::SQLException& e) {
+        std::cerr << "[Database] getRoomOwnerName 失败: " << e.what() << std::endl;
+        return false;
+    }
+}
+
 //  获取用户当前房间 ID 
 int DatabaseHandler::getUserCurrentRoom(int uid) {
     try {
