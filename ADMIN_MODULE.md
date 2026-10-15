@@ -228,7 +228,38 @@ bash run_smoke.sh   →  ALL PASS（73 项检查：基础 7 + 房间流转 66）
 |---|---|---|
 | `updateUserRoom` 日志误报 | `database_manager.cpp:164` | MySQL 把值改成同一个值时 `affected_rows = 0`，于是打出 `[Database] 未找到 uid=N 的用户`。调用方 `server.cpp:106` 忽略返回值，功能无影响，纯噪音（冒烟测试尾部那条就是它） |
 | `args[...].get<std::string>()` 类型不符会抛异常 | 所有 `cmd_*` | 客户端传 `{"user":123}` 这类错类型参数时的行为未验证；`handle_packet` 是否有兜底 try/catch 也还没确认 |
-| 登录密码明文存库 | 数据库 `users` 表 | 待做哈希（bcrypt/argon2） |
 | 数据库凭据硬编码两处 | `server.cpp:146`、`database_manager.cpp:870` | 待挪到配置/环境变量（`run_smoke.sh:3` 里也有一份） |
 | TCP 明文传输 | 全局 | 待上 TLS |
 | 压测基线 / 多 reactor | 架构 | 你已明确推迟 |
+
+---
+
+## 7. 补做：登录密码哈希（argon2i）
+
+§6 里"登录密码明文存库"那项的落地。线上传输不变（仍明文，TLS 另议），只改落库形态。
+
+**改动清单**：
+
+| 位置 | 改动 |
+|---|---|
+| `server/password_hasher.h/.cpp`（新增） | 三个函数：`hash`（libsodium `crypto_pwhash_str`，argon2i interactive 参数）、`verify`（`crypto_pwhash_str_verify`）、`isHashed`（`$argon2` 前缀判断）。libsodium 只允许在这个模块出现 |
+| `server/Makefile:3-7,9,17,37` | 加 `password_hasher.cpp`、`SODIUM_DIR`（头文件路径）、`LDLIBS`（`-L ... -lsodium`）；普通版和 tsan 版链接行都加，否则 `make tsan` 链接失败 |
+| `server/command_handler.cpp:681-688`（注册） | 原：明文 password 直接 `registerUser` INSERT。现：先 `hash()`，失败按注册失败处理，入库即哈希 |
+| `server/command_handler.cpp:744-755`（登录） | 原：`client.password == password` 明文比对。现：`isHashed` 三分支——哈希走 `verify`；老明文比对通过后顺手 rehash 写回（升级失败不挡登录）；都不中回 WRONG_PASSWORD |
+| `server/command_handler.cpp:618-622`（cgpsw） | 原：明文 UPDATE。现：先 `hash()` 再 UPDATE |
+| `run_smoke.sh:31-37` | 收尾加落库断言：查 `smokeaaa` 的 password 必须是 `$argon2` 开头 |
+| `database_manager.cpp:35-58` `getUserPassword` | 死代码（无调用者），记录不动 |
+
+**依赖**：`sudo` 无密码权限装不了 `libsodium-dev`，改为 `apt-get download libsodium-dev` + `dpkg -x` 免 sudo 解压到 `~/deps/libsodium/`（头文件 + .so 链接），运行期解析到系统已装的 `libsodium.so.18`（`libsodium23` 原本就在）。换新机器要重做这一步。
+
+**老数据迁移**：无缝升级。登录时见 `$argon2` 前缀走 verify；没见前缀当明文比对，比对通过即 rehash 写回。现有账号零打扰，连"强制下线改密码"都不用。
+
+**密码生命周期（改后）**：明文出生在客户端键盘 → TCP 传输（明文，TLS 另议）→ `command_handler.cpp:662` 解析 → :666 格式校验（6-10 位字母数字，明文）→ :744 附近 verify 消费掉 → 库里、`ClientInfo.password` 里只有哈希。明文唯一被消费的地方就是 auth handler 那一小段。
+
+**踩坑记录**：
+
+1. libsodium 1.0.18 的 `crypto_pwhash_str` 默认出 `$argon2i$`，前缀判断用 `$argon2` 同时兼容 argon2id。
+2. `users.password` 列是 `varchar(255)`，够放（argon2i 串约 100 字符），不用 ALTER。
+3. `command_handler.cpp:675` 会把 `client.password` 打进 stdout——改完之后打的是哈希不是明文，泄露危害降一档，但日志打凭据这个习惯本身仍要改（挪进 §6？不，这里记一笔即可）。
+
+**验证**：`run_smoke.sh` 全绿（73 项原有 + 落库哈希断言）。迁移路径两条都跑到：老明文行首次登录自动升级（cleanup 不删 users 只重置房间，smokeaaa 就是老数据），已哈希行登录走 verify。

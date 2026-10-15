@@ -28,6 +28,13 @@ python3 /home/le/chatroom/smoke_test_owner.py verify
 RC4=$?
 kill $SRV 2>/dev/null
 sleep 0.5
+# 密码哈希断言：测试账号落库必须是哈希形态（$argon2 前缀），不能是明文
+HASHCHK=$(mysql -uchatuser -p123456 chatroom -N -e "SELECT password FROM users WHERE name='smokeaaa';" 2>/dev/null)
+RC5=0
+case "$HASHCHK" in
+    '$argon2'*) echo 'PASS 密码落库为哈希' ;;
+    *) echo "FAIL 密码落库不是哈希: [$HASHCHK]"; RC5=1 ;;
+esac
 echo '--- server.log 尾部 ---'
 tail -4 /tmp/server.log
-[ $RC1 -eq 0 ] && [ $RC2 -eq 0 ] && [ $RC3 -eq 0 ] && [ $RC4 -eq 0 ]
+[ $RC1 -eq 0 ] && [ $RC2 -eq 0 ] && [ $RC3 -eq 0 ] && [ $RC4 -eq 0 ] && [ $RC5 -eq 0 ]

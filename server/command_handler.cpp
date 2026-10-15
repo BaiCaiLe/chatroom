@@ -6,6 +6,7 @@
 #include "net_send.h"
 #include "protocol.h"
 #include "database_manager.h"
+#include "password_hasher.h"
 #include <cstdio>
 #include <string>
 
@@ -607,7 +608,13 @@ static int cmd_cgpsw(int idx, const json& args) {
         return 0;
     }
 
-    if (DatabaseHandler::getInstance().updateUserPassword(idx, new_password)) {
+    // 入库边界哈希，和注册同一个约定
+    std::string pwd_hash = PasswordHasher::hash(new_password);
+    if (pwd_hash.empty()) {
+        resp_err_fd(fd, "cgpsw", errc::DB_ERROR, "修改密码失败");
+        return 0;
+    }
+    if (DatabaseHandler::getInstance().updateUserPassword(idx, pwd_hash)) {
         resp_ok_fd(fd, "cgpsw", json::object());
     } else {
         resp_err_fd(fd, "cgpsw", errc::DB_ERROR, "修改密码失败");
@@ -677,8 +684,14 @@ int handle_packet(int fd, const json& j) {
             int uid = client.uid;
 
             if (uid == -1) {
-                // 注册
-                bool isRegisterSuccess = DatabaseHandler::getInstance().registerUser(username, password, defaultRoomId);
+                // 注册：入库边界哈希，库里只存哈希形态
+                std::string pwd_hash = PasswordHasher::hash(password);
+                if (pwd_hash.empty()) {
+                    resp_err_fd(fd, "auth", errc::REGISTER_FAILED, "注册失败");
+                    push_to_close_queue(fd);
+                    return -1;
+                }
+                bool isRegisterSuccess = DatabaseHandler::getInstance().registerUser(username, pwd_hash, defaultRoomId);
                 if (isRegisterSuccess) {
                     uid = DatabaseHandler::getInstance().getUidByName(username);
 
@@ -732,8 +745,19 @@ int handle_packet(int fd, const json& j) {
                 }
             }
 
-            // 登录
-            if (client.password == password) {
+            // 登录：哈希数据走 verify；老明文数据比对通过后顺手升级为哈希（升级失败不挡登录，下次登录再试）
+            bool auth_ok = false;
+            if (PasswordHasher::isHashed(client.password)) {
+                auth_ok = PasswordHasher::verify(client.password, password);
+            } else if (client.password == password) {
+                std::string upgraded = PasswordHasher::hash(password);
+                if (!upgraded.empty() &&
+                    DatabaseHandler::getInstance().updateUserPassword(uid, upgraded)) {
+                    client.password = upgraded;
+                }
+                auth_ok = true;
+            }
+            if (auth_ok) {
                 std::cout << "进入登陆" << '\n';
 
                 // 同一账号重复登录：先在共享锁内查旧 fd，放锁后再清理
