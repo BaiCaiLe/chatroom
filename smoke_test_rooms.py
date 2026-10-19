@@ -110,6 +110,13 @@ b.send({'type': 'join', 'args': {'room': ROOM}})
 m = b.wait_for(resp('join', room=ROOM))
 check('B 加入房间(join_room)', m is not None, str(b.msgs))
 
+# 回归：大厅广播不得漏给房内的人（建房人曾只加新房不删大厅集合，
+# 导致创建者人在房内却一直收到大厅聊天/上线广播）
+c.send({'type': 'chat', 'message': 'lobby-only-msg'})
+time.sleep(0.4)
+check('房内 A 收不到大厅消息', a.wait_for(ev('chat', name='roomcccc'), timeout=0.3) is None, str(a.msgs))
+check('房内 B(加入者) 收不到大厅消息', b.wait_for(ev('chat', name='roomcccc'), timeout=0.3) is None, str(b.msgs))
+
 # A 把 B 踢出去（走 leave_room_passive）
 a.send({'type': 'kick', 'args': {'user': 'roombbbb'}})
 check('A 收到踢人成功回执', a.wait_for(resp('kick', user='roombbbb')) is not None, str(a.msgs))

@@ -263,3 +263,27 @@ bash run_smoke.sh   →  ALL PASS（73 项检查：基础 7 + 房间流转 66）
 3. `command_handler.cpp:675` 会把 `client.password` 打进 stdout——改完之后打的是哈希不是明文，泄露危害降一档，但日志打凭据这个习惯本身仍要改（挪进 §6？不，这里记一笔即可）。
 
 **验证**：`run_smoke.sh` 全绿（73 项原有 + 落库哈希断言）。迁移路径两条都跑到：老明文行首次登录自动升级（cleanup 不删 users 只重置房间，smokeaaa 就是老数据），已哈希行登录走 verify。
+
+---
+
+## 8. 补做：建房时 users.current_room_id 即时落库（崩溃一致性）
+
+§6 里"建房不更新 `users.current_room_id`"那项的落地。和内存侧已修的问题（建房人没从大厅在线集合摘除，2026-10-19）同一个根源：create 路径搬人只搬了一半——`createRoom` 事务写了 rooms/room_members/room_admins 三张表，users 那张漏了。
+
+**为什么平时看不出来**：客户端正常断线时，`server.cpp` 断线清理会补写 `updateUserRoom(uid, room_id)`，把 create 漏的这笔悄悄补上。只有进程崩溃（kill -9 / 断电）且人还在线时补写没机会跑，重登会把建房者恢复进大厅而不是自己的房间。joiner 不受影响（join 走 `moveUserToRoom` 即时落库），所以症状是"创建者重登落大厅、加入者重登回原房"的不一致。
+
+**改动清单**：
+
+| 位置 | 改动 |
+|---|---|
+| `server/command_handler.cpp:206-210`（cmd_create） | 发 create 响应之前补 `DatabaseHandler::getInstance().updateUserRoom(idx, new_id)`。放响应之前：客户端收到 create 成功时，库已同步完 |
+| `smoke_test_crash.py`（新增） | setup：登录建房，打印 READY 后挂住连接等 shell 来 kill -9。不能提前 close——一断线，断线清理就把位置补写进库，旧代码也能通过测试；verify：重启后重登，断言恢复进 crashroom 而非大厅 |
+| `run_smoke.sh` | 阶段 5：后台跑 setup → 轮询 READY → `kill -9 $SRV` → 重启（不清理数据库）→ verify → RC6。顺带加固：清理失败重试后中止、服务器启停从固定 sleep 改成等端口就绪（踩坑见下） |
+| `cleanup_test_data.sql` | 三个 DELETE 加 `OR name='crashroom'`，UPDATE 重置 crashuser 的 current_room_id，保证每轮从大厅起步（否则上一轮残留的位置会让旧代码也"通过"） |
+
+**验证**：`run_smoke.sh` 全绿。负路径验证过一次：把修复行注释掉重跑，verify FAIL（实际 room={'id': 0, 'is_lobby': True, 'name': '大厅'}），恢复后 PASS——测试确实卡在这个 bug 上，不是碰巧绿的。
+
+**踩坑记录**：
+
+1. 负路径验证第一轮拿到的是**假通过**：mysqld 恰好在那一刻重启（journal 里 19:23:49 stop / 19:24:01 start，和测试启动同一秒），`run_smoke.sh` 第一行清理命令连不上数据库，而 `2>/dev/null` 把错误吞了、也没查退出码——整轮测试对着上一轮的残留数据跑，崩溃 verify 对着旧 crashroom 通过了，差点得出"测试没卡住 bug"的错误结论。教训：测试脚本里吞掉关键操作的状态码，残留数据就会替你编结论。修法：清理失败先重试 15 秒（等 mysqld 就绪），仍失败就中止整轮。
+2. 固定 `sleep 0.5` 重启服务器有 bind 竞争：旧进程收到 SIGTERM 后要保存状态再退出，超过 0.5 秒还没放掉 8009 端口时，新进程 bind 失败直接死，后续测试全部"连接被拒"。修法：`wait_port_free`（探 /dev/tcp 等端口真正释放）+ `start_server`（探到真的开始监听才继续，进程起了就死或 15 秒没监听就中止并打 server.log 尾部）。

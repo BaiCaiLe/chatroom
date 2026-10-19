@@ -194,13 +194,7 @@ static int cmd_create(int idx, const json& args) {
         return 0;
     }
 
-    // 内存修改：房间已在 create_room 中加好，这里只补充 online_members_uid
-    {
-        std::shared_lock<std::shared_mutex> rooms_lock(rooms_mtx);
-        std::unique_lock<std::shared_mutex> room_lock(rooms[new_id].mtx);
-        rooms[new_id].online_members_uid.insert(idx);
-    }
-
+    // 内存迁移（大厅→新房的成员集合切换）已由 create_room 统一完成，这里只改连接上的房间号
     {
         std::unique_lock<std::shared_mutex> map_lock(conn_map_mtx);
         auto it = uid_to_connections.find(idx);
@@ -208,6 +202,12 @@ static int cmd_create(int idx, const json& args) {
             it->second->current_room_id = new_id;
         }
     }
+
+    // 库侧同步：users.current_room_id 一起挪进新房。join/leave/被踢都由 moveUserToRoom 即时落库，
+    // create 原来漏这步，平时被断线清理的补写掩盖（cleanup 里的 updateUserRoom）；
+    // 进程崩溃（kill -9）时补写没机会跑，重登会把建房者恢复进大厅而不是自己的房间。
+    // 放在发响应之前：客户端收到 create 成功时，库已经同步完
+    DatabaseHandler::getInstance().updateUserRoom(idx, new_id);
 
     printf("名字是%s，uid是%d，现在的房间是%d\n",
            get_name_of(idx).c_str(), idx, get_current_room_id(idx));

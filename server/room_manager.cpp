@@ -54,12 +54,17 @@ int create_room(const std::string& name, int owner_uid) {
         // 容器写锁：同时保护 rooms 和 roomNameToId 的插入
         std::unique_lock<std::shared_mutex> rooms_lock(rooms_mtx);
         std::unique_lock<std::shared_mutex> name_lock(roomNameToId_mtx);
+        // 房间锁按 id 升序（大厅 0 < 新房），与 join/踢人/离开三处迁移点同一防死锁约定
+        std::unique_lock<std::shared_mutex> lobby_lock(rooms[defaultRoomId].mtx);
         std::unique_lock<std::shared_mutex> room_lock(rooms[newRoomId].mtx);
 
         roomNameToId[name] = newRoomId;
         rooms[newRoomId].name = name;
         rooms[newRoomId].owner_uid = owner_uid;
         rooms[newRoomId].online_members_uid.insert(owner_uid);
+        // 建房人从大厅摘除：漏了这步他会永久留在大厅在线集合里，
+        // 人在房内却收得到所有大厅广播（聊天/上线通知都会漏给他）
+        rooms[defaultRoomId].online_members_uid.erase(owner_uid);
     }
 
     std::cout << "创建成功" << '\n';
