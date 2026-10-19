@@ -223,6 +223,28 @@ m = b.wait_for(resp('info', name=ROOM, has_password=True))
 check('普通成员 info 只有 has_password(无 password 字段)',
       m is not None and 'password' not in (m.get('data') or {}), str(b.msgs))
 
+# 大厅列表要能看出"这房间有密码"（GUI 据此决定双击时弹不弹密码框），
+# 顺带走一遍 join 密码三连：无密码/错密码被拒，对密码放行
+b.msgs.clear()
+b.send({'type': 'leave', 'args': {}})
+check('B 暂离房间(为大厅断言)', b.wait_for(resp('leave')) is not None, str(b.msgs))
+b.msgs.clear()
+b.send({'type': 'list', 'args': {}})
+m = b.wait_for(resp('list', scope='rooms'))
+entry = next((r for r in ((m or {}).get('data') or {}).get('rooms', []) if r.get('name') == ROOM), None)
+check('大厅房间列表带 has_password=true', entry is not None and entry.get('has_password') is True, str(m))
+b.msgs.clear()
+b.send({'type': 'join', 'args': {'room': ROOM}})
+check('无密码 join 密码房被拒(WRONG_PASSWORD)',
+      b.wait_for(err('join', 'WRONG_PASSWORD')) is not None, str(b.msgs))
+b.msgs.clear()
+b.send({'type': 'join', 'args': {'room': ROOM, 'pwd': 'wrongpw'}})
+check('错密码 join 被拒(WRONG_PASSWORD)',
+      b.wait_for(err('join', 'WRONG_PASSWORD')) is not None, str(b.msgs))
+b.msgs.clear()
+b.send({'type': 'join', 'args': {'room': ROOM, 'pwd': 'pw1234'}})
+check('对密码 join 成功', b.wait_for(resp('join', room=ROOM)) is not None, str(b.msgs))
+
 # A 把 B 设为管理员：管理员也可见明文
 a.msgs.clear()
 a.send({'type': 'setadmin', 'args': {'user': 'roombbbb'}})

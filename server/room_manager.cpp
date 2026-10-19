@@ -566,8 +566,10 @@ json get_all_rooms_list() {
         std::shared_lock<std::shared_mutex> rooms_lock(rooms_mtx);
         for (const auto& pair : rooms) {
             std::shared_lock<std::shared_mutex> room_lock(pair.second.mtx);
+            // has_password 只报"有没有"，密码内容只有 info 按权限分级下发（房主/管理员）
             rooms_arr.push_back({{"name", pair.second.name},
                                  {"locked", pair.second.locked},
+                                 {"has_password", !pair.second.password.empty()},
                                  {"online", static_cast<int>(pair.second.online_members_uid.size())}});
         }
     }
