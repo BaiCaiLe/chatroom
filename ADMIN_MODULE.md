@@ -250,7 +250,7 @@ bash run_smoke.sh   →  ALL PASS（73 项检查：基础 7 + 房间流转 66）
 | `run_smoke.sh:31-37` | 收尾加落库断言：查 `smokeaaa` 的 password 必须是 `$argon2` 开头 |
 | `database_manager.cpp:35-58` `getUserPassword` | 死代码（无调用者），记录不动 |
 
-**依赖**：`sudo` 无密码权限装不了 `libsodium-dev`，改为 `apt-get download libsodium-dev` + `dpkg -x` 免 sudo 解压到 `~/deps/libsodium/`（头文件 + .so 链接），运行期解析到系统已装的 `libsodium.so.18`（`libsodium23` 原本就在）。换新机器要重做这一步。
+**依赖**：`sudo` 无密码权限装不了 `libsodium-dev`，改为 `apt-get download libsodium-dev` + `dpkg -x` 免 sudo 解压到 `~/deps/libsodium/`（头文件 + 静态库）。解包目录里的 `.so` 是断链软链接（目标 `.so.23.3.0` 在运行时包里，没一起解包），最初 `-lsodium` 靠链接器静默回退吃到了 `libsodium.a`；发现后 Makefile 的 `LDLIBS` 已改成显式写死 `.a` 路径，静态链接从碰运气变成故意的（readelf 无 NEEDED 条目、nm 在二进制内查出 6 处 pwhash 符号可证）。运行期不需要任何 libsodium；副作用是换机器若不重编译，连依赖都不用装。
 
 **老数据迁移**：无缝升级。登录时见 `$argon2` 前缀走 verify；没见前缀当明文比对，比对通过即 rehash 写回。现有账号零打扰，连"强制下线改密码"都不用。
 
