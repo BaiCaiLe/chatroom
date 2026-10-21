@@ -52,7 +52,7 @@ int get_current_room_id(int uid);
 // 判断某 uid 是否在线（连接表中存在）
 bool conn_exists(int uid);
 
-extern const int defaultRoomId;                 // 大厅ID = 0
+extern const int defaultRoomId;                 // 大厅ID = 1
 extern int client_uid;
 extern int client_count;
 extern int next_uid;

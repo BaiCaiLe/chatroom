@@ -18,7 +18,7 @@ std::shared_mutex rooms_mtx;          // rooms 容器的增删锁
 std::shared_mutex roomNameToId_mtx;   // roomNameToId 的增删锁
 std::shared_mutex conn_map_mtx;       // 四张连接表的容器锁（读共享/写独占）
 std::shared_mutex name_map_mtx;       // uid_to_name / name_to_uid 的容器锁
-const int defaultRoomId = 0;
+const int defaultRoomId = 1;   // 与 rooms 表 seed 行同 id，自增从 2 起给真房间
 int client_uid = 0;
 int client_count = 0;
 int next_uid=1;

@@ -730,11 +730,12 @@ bool DatabaseHandler::dissolveRoom(int roomId) {
         pstmtAdmins->setInt(1, roomId);
         pstmtAdmins->executeUpdate();
 
-        // 离线成员没走 moveUserToRoom，这里统一把残留的当前位置归零（0 = 大厅）
+        // 离线成员没走 moveUserToRoom，这里统一把残留的当前位置归到大厅
         std::unique_ptr<sql::PreparedStatement> pstmtUsers(
-            conn->prepareStatement("UPDATE users SET current_room_id = 0 WHERE current_room_id = ?")
+            conn->prepareStatement("UPDATE users SET current_room_id = ? WHERE current_room_id = ?")
         );
-        pstmtUsers->setInt(1, roomId);
+        pstmtUsers->setInt(1, defaultRoomId);
+        pstmtUsers->setInt(2, roomId);
         pstmtUsers->executeUpdate();
 
         std::unique_ptr<sql::PreparedStatement> pstmtRoom(

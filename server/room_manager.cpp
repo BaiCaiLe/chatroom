@@ -565,6 +565,7 @@ json get_all_rooms_list() {
     {
         std::shared_lock<std::shared_mutex> rooms_lock(rooms_mtx);
         for (const auto& pair : rooms) {
+            if (pair.first == defaultRoomId) continue;   // 大厅不是可加入的房间，不进列表
             std::shared_lock<std::shared_mutex> room_lock(pair.second.mtx);
             // has_password 只报"有没有"，密码内容只有 info 按权限分级下发（房主/管理员）
             rooms_arr.push_back({{"name", pair.second.name},
