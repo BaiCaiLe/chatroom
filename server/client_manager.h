@@ -5,7 +5,8 @@
 #include <string>
 
 // 添加客户端（分配fd，初始化状态）
-int add_client(int fd);
+// tls=true 时同时挂上 SSL 并置为握手态；SSL 建失败返回 -1（表里不留记录，fd 由调用方关）
+int add_client(int fd, bool tls = false);
 
 // 广播消息到某个客户端（单独发送）
 void send_to_client(int fd, const std::string& msg);

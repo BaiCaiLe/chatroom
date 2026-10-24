@@ -2,10 +2,11 @@
 #include "globals.h"
 #include "room_manager.h"
 #include "net_send.h"
+#include "tls.h"
 #include <unistd.h>
 #include <cstring>
 #include "database_manager.h"
-int add_client(int fd) {
+int add_client(int fd, bool tls) {
     // P0：连接表的插入由主线程完成，持独占锁。
     // 连接对象用 make_shared 创建：表里存 shared_ptr，
     // 在途 worker 任务持拷贝保活，cleanup erase 后不会悬垂
@@ -31,6 +32,18 @@ int add_client(int fd) {
     conn->phase = PHASE_AUTH;
     conn->last_ping = time(NULL);   //记录接入时间
     conn->pending_close = false;
+
+    if (tls) {
+        std::string err;
+        SSL *ssl = tls_new_conn(fd, err);
+        if (!ssl) {
+            printf("TLS 初始化失败 fd=%d：%s\n", fd, err.c_str());
+            return -1;
+        }
+        conn->ssl = ssl;
+        conn->tls_state = TlsState::HANDSHAKING;
+    }
+
     fd_to_connections.emplace(fd, std::move(conn));
     printf("add_client，fd = %d（待认证）\n", fd);
     return fd;

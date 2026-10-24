@@ -51,6 +51,9 @@ cleanup_test_data.sql  # 如果是测试生成的，可以忽略，但如果是�
 *.db
 *.sqlite
 
+# 证书私钥（自签证书的 key 绝不入库）
+deploy/certs/
+
 # Python 缓存（你的 smoke_test 脚本可能产生）
 __pycache__/
 *.pyc

@@ -72,6 +72,10 @@ FlushResult flush_outbox(int fd) {
         conn = it->second;
     }
 
+    // 阶段 2 还没有接上 SSL_write：TLS 连接上的待发数据一律不写 socket，
+    // 宁可丢掉也绝不能降级成明文发出去（阶段 3 这里换成 SSL_write）
+    if (conn->ssl) return FlushResult::DRAINED;
+
     std::lock_guard<std::mutex> out_lock(conn->outbox_mtx);
     while (!conn->outbox.empty()) {
         std::string &front = conn->outbox.front();

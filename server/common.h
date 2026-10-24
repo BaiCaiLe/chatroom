@@ -19,11 +19,18 @@
 #include <mutex>
 #include <shared_mutex>
 #include <atomic>
+#include <openssl/ssl.h>
 #define BUFFER_SIZE 1024
 #define MAX_CLIENTS 100
 enum SessionPhase{
     PHASE_AUTH,//未登录，等待确认
     PHASE_ACTIVE//已经登录
+};
+// TLS 状态（只有 reactor 线程读写）
+enum class TlsState {
+    PLAINTEXT,    // 明文连接（8009），还没挂 SSL
+    HANDSHAKING,  // TLS 握手进行中
+    READY,        // 握手完成
 };
 // 客户端结构体，只保留永久化数据
 struct Client {
@@ -63,6 +70,11 @@ struct Connection{
     size_t outbox_off = 0;               // outbox.front() 已写出的字节数
     std::atomic<size_t> outbox_bytes{0}; // 待发总字节，水位判断用（可无锁读）
     bool write_interest = false;         // 是否已注册 EPOLLOUT（仅主线程读写）
+
+    // ---- TLS（SSL* 只能 reactor 线程碰） ----
+    SSL *ssl = nullptr;                  // 空 = 明文连接
+    TlsState tls_state = TlsState::PLAINTEXT;
+    bool tls_want_write = false;         // 握手/将来的读路径在等 socket 可写
 };
 struct RoomSession{
     int id;

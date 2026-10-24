@@ -1,5 +1,6 @@
 #include "server.h"
 #include "protocol.h"
+#include "tls.h"
 
 #include <sys/eventfd.h>
 #include <cstdint>
@@ -36,6 +37,30 @@ void set_nonblocking(int fd) {
     }
 }
 
+// 两个监听口：8009 明文（过渡期保留，stunnel 和冒烟脚本还在用）、9443 原生 TLS
+static const int PLAIN_PORT = 8009;
+static const int TLS_PORT   = 9443;
+static int plain_listen_fd = -1;
+static int tls_listen_fd = -1;
+
+static int make_listener(int port) {
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    handle_error(fd, "socket");
+
+    int opt = 1;
+    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
+
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(port);
+    addr.sin_addr.s_addr = INADDR_ANY;
+
+    handle_error(bind(fd, (struct sockaddr*)&addr, sizeof(addr)), "bind");
+    handle_error(listen(fd, 5), "listen");
+    return fd;
+}
+
 // 清理连接（只由主线程调用，或 worker 通过 push_to_close_queue 间接触发）
 //
 // P0 锁设计（关键）：
@@ -47,18 +72,27 @@ void set_nonblocking(int fd) {
 void cleanup_connection(int fd) {
     int uid = -1;
     int room_id = -1;
+    std::shared_ptr<Connection> dying;
     {
         std::shared_lock<std::shared_mutex> map_lock(conn_map_mtx);
         auto it = fd_to_connections.find(fd);
         if (it == fd_to_connections.end() || !it->second) return;
-        uid = it->second->uid;
-        room_id = it->second->current_room_id;
+        dying = it->second;
+        uid = dying->uid;
+        room_id = dying->current_room_id;
     }
 
     // 尽力把 outbox 里剩下的消息写出去再关：心跳超时/踢人/exit 这类路径
     // 都是"先入队一句告别，再立刻清理"，不 flush 的话客户端永远收不到。
     // 非阻塞 send，写不完就算了（对端已经不在了才走这里）。
     flush_outbox(fd);
+
+    // SSL 必须在最后一次 flush 之后释放（阶段 3 的 flush 要走 SSL_write），
+    // 且 SSL_free 不关 fd —— fd 仍由本函数末尾 close
+    if (dying->ssl) {
+        tls_free(dying->ssl);
+        dying->ssl = nullptr;
+    }
 
     // 顶替检查：本 fd 的清理可能因 push_to_close_queue 延迟执行（如重复登录踢旧连接），
     // 此时同一 uid 的新连接可能已注册。若 uid 当前对应的 fd 已不是本 fd，
@@ -147,18 +181,20 @@ void cleanup_connection(int fd) {
 }
 
 // 主线程专用：按需给连接加减 EPOLLOUT 关注位。
-// 只有 outbox 还有积压时才关心可写，排空后立刻摘掉；
-// 否则水平触发的 EPOLLOUT 会一直就绪，把 epoll_wait 变成忙等。
-static void set_write_interest(Connection &conn, bool on) {
-    if (conn.write_interest == on) return;
+// "要可写"有两个来源：TLS 握手在等可写、outbox 还有积压，共用一个关注位。
+// 都不需要时立刻摘掉；否则水平触发的 EPOLLOUT 会一直就绪，把 epoll_wait 变成忙等。
+static void refresh_write_interest(Connection &conn) {
+    bool want = conn.tls_want_write ||
+                conn.outbox_bytes.load(std::memory_order_relaxed) > 0;
+    if (conn.write_interest == want) return;
     struct epoll_event ev;
-    ev.events = EPOLLIN | (on ? EPOLLOUT : 0);
+    ev.events = EPOLLIN | (want ? EPOLLOUT : 0);
     ev.data.fd = conn.fd;
     if (epoll_ctl(epoll_fd, EPOLL_CTL_MOD, conn.fd, &ev) < 0) {
         perror("epoll_ctl MOD");
         return;
     }
-    conn.write_interest = on;
+    conn.write_interest = want;
 }
 
 // 主线程专用：把所有有积压的连接扫一遍并尽量写出。
@@ -180,7 +216,7 @@ static void flush_pending_writes() {
             push_to_close_queue(conn->fd);   // 对端已坏，交给关闭队列统一清理
             continue;
         }
-        set_write_interest(*conn, r == FlushResult::PENDING);
+        refresh_write_interest(*conn);
     }
 }
 
@@ -195,24 +231,27 @@ int main() {
     }
     std::cout << "数据库初始化成功" << std::endl;
 
-    struct sockaddr_in server_addr, client_addr;
+    struct sockaddr_in client_addr;
     socklen_t client_len = sizeof(client_addr);
 
-    int serverfd = socket(AF_INET, SOCK_STREAM, 0);
-    handle_error(serverfd, "socket");
+    // 证书/私钥路径可用环境变量覆盖，默认在 ~/chatroom/deploy/certs（私钥不入库）
+    const char *cert_env = getenv("CHATROOM_CERT");
+    const char *key_env = getenv("CHATROOM_KEY");
+    const char *home = getenv("HOME");
+    std::string cert_base = home ? std::string(home) + "/chatroom/deploy/certs" : "deploy/certs";
+    std::string cert_path = cert_env ? cert_env : cert_base + "/chatroom.crt";
+    std::string key_path = key_env ? key_env : cert_base + "/chatroom.key";
 
-    int opt = 1;
-    setsockopt(serverfd, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
+    std::string tls_err;
+    if (!tls_init(cert_path, key_path, tls_err)) {
+        std::cerr << "TLS 初始化失败：" << tls_err << std::endl;
+        return -1;
+    }
 
-    memset(&server_addr, 0, sizeof(server_addr));
-    server_addr.sin_family = AF_INET;
-    server_addr.sin_port = htons(8009);
-    server_addr.sin_addr.s_addr = INADDR_ANY;
+    plain_listen_fd = make_listener(PLAIN_PORT);
+    tls_listen_fd = make_listener(TLS_PORT);
 
-    handle_error(bind(serverfd, (struct sockaddr*)&server_addr, sizeof(server_addr)), "bind");
-    handle_error(listen(serverfd, 5), "listen");
-
-    printf("聊天室服务器启动，端口 8009，等待连接...\n");
+    printf("聊天室服务器启动：明文 %d / TLS %d，等待连接...\n", PLAIN_PORT, TLS_PORT);
     ThreadPool pool(4);
     SerializedExecutor executor(pool);
 
@@ -221,8 +260,12 @@ int main() {
 
     struct epoll_event ev;
     ev.events = EPOLLIN;
-    ev.data.fd = serverfd;
-    handle_error(epoll_ctl(epoll_fd, EPOLL_CTL_ADD, serverfd, &ev), "epoll_ctl ADD server");
+    ev.data.fd = plain_listen_fd;
+    handle_error(epoll_ctl(epoll_fd, EPOLL_CTL_ADD, plain_listen_fd, &ev), "epoll_ctl ADD plain listener");
+
+    ev.events = EPOLLIN;
+    ev.data.fd = tls_listen_fd;
+    handle_error(epoll_ctl(epoll_fd, EPOLL_CTL_ADD, tls_listen_fd, &ev), "epoll_ctl ADD tls listener");
 
     // self-pipe 读端注册进 epoll：收到退出信号时 epoll_wait 立即返回，实现优雅退出
     handle_error(pipe(sig_pipe), "pipe");
@@ -283,11 +326,16 @@ int main() {
                 Connection &conn = *pair.second;
                 if (conn.uid != -1 && (now - conn.last_ping) > 30) {
                     timeout_fds.push_back(pair.first);
+                } else if (conn.tls_state == TlsState::HANDSHAKING &&
+                           (now - conn.last_ping) > 10) {
+                    // 连上来却迟迟不完成握手（不发 ClientHello 或半途挂住）：
+                    // 这类连接 uid 还是 -1，不设个上限会永久占着 fd
+                    timeout_fds.push_back(pair.first);
                 }
             }
         }
         for (int fd : timeout_fds) {
-            printf("心跳超时，断开连接 fd=%d\n", fd);
+            printf("连接超时（心跳/握手），断开 fd=%d\n", fd);
             sys_event_fd(fd, "HEARTBEAT_TIMEOUT", "心跳超时，连接断开");
             cleanup_connection(fd);
         }
@@ -315,8 +363,9 @@ int main() {
                 continue;
             }
 
-            if (fd == serverfd) {
-                int client_fd = accept(serverfd, (struct sockaddr*)&client_addr, &client_len);
+            if (fd == plain_listen_fd || fd == tls_listen_fd) {
+                bool from_tls = (fd == tls_listen_fd);
+                int client_fd = accept(fd, (struct sockaddr*)&client_addr, &client_len);
                 if (client_fd < 0) {
                     perror("accept");
                     continue;
@@ -327,7 +376,10 @@ int main() {
                     continue;
                 }
                 set_nonblocking(client_fd);
-                add_client(client_fd);
+                if (add_client(client_fd, from_tls) < 0) {
+                    close(client_fd);   // add_client 失败时表里没有记录，fd 由这里关
+                    continue;
+                }
 
                 ev.events = EPOLLIN;
                 ev.data.fd = client_fd;
@@ -335,7 +387,7 @@ int main() {
                     perror("epoll_ctl ADD client");
                     cleanup_connection(client_fd);
                 } else {
-                    printf("新客户端 fd=%d 接入\n", client_fd);
+                    printf("新客户端 fd=%d 接入（%s）\n", client_fd, from_tls ? "TLS" : "明文");
                 }
                 continue;
             }
@@ -357,6 +409,26 @@ int main() {
                 continue;
             }
 
+            // 握手阶段：EPOLLIN / EPOLLOUT 都只用来推进 SSL_accept，不碰业务数据
+            if (conn->tls_state == TlsState::HANDSHAKING) {
+                std::string tls_err;
+                bool want_write = false;
+                TlsResult tr = tls_handshake_step(conn->ssl, want_write, tls_err);
+                if (tr == TlsResult::ESTABLISHED) {
+                    printf("TLS 握手完成 fd=%d：%s\n", fd, tls_desc(conn->ssl).c_str());
+                    // 阶段 2 的临时行为：还没有 SSL_read，握手通了先断开；
+                    // 阶段 3 改成置 READY 继续跑业务
+                    cleanup_connection(fd);
+                } else if (tr == TlsResult::WANT) {
+                    conn->tls_want_write = want_write;
+                    refresh_write_interest(*conn);
+                } else {
+                    printf("TLS 握手失败 fd=%d：%s\n", fd, tls_err.c_str());
+                    cleanup_connection(fd);
+                }
+                continue;
+            }
+
             // 可写事件：说明之前 EAGAIN 的积压现在能继续写了
             if (events[i].events & EPOLLOUT) {
                 FlushResult r = flush_outbox(fd);
@@ -364,7 +436,7 @@ int main() {
                     cleanup_connection(fd);
                     continue;
                 }
-                set_write_interest(*conn, r == FlushResult::PENDING);
+                refresh_write_interest(*conn);
             }
             if (!(events[i].events & EPOLLIN)) continue;
 
@@ -410,7 +482,8 @@ int main() {
 
     executor.shutdown();   // 等在途任务全部完成，再析构（否则 worker 会碰已释放的队列）
     save_users();
-    close(serverfd);
+    close(plain_listen_fd);
+    close(tls_listen_fd);
     close(epoll_fd);
     if (send_wakeup_fd >= 0) close(send_wakeup_fd);
     return 0;
