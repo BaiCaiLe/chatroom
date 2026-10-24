@@ -3,29 +3,34 @@
 
 #include <string>
 
-// 全服所有发消息给客户端都必须走这三个函数，禁止直接裸露send
-//   safe_send   : 底层完整写入（防 partial write / EAGAIN 丢包）
-//   post_to_fd  : 按 fd 发送（认证阶段还没有 uid 时使用）
-//   post_to_uid : 按 uid 发送（业务层首选）
+// 全服所有发消息给客户端都必须走这几个函数，禁止直接裸露send
+//   post_to_fd   : 按 fd 发送（认证阶段还没有 uid 时使用）
+//   post_to_uid  : 按 uid 发送（业务层首选）
+//   flush_outbox : 主线程专用，把某连接的待发队列真正写出去
+//
+// 线程模型（outbox）：
+//  1. worker 不再直接 send：加锁把消息追加到 Connection.outbox，再写 eventfd 唤醒主循环；
+//  2. 只有主线程（reactor）在 flush_outbox 里调 send，同一 fd 的写入天然单线程、不会交错；
+//  3. 查表只持 conn_map_mtx 共享锁，拿到 shared_ptr 即放锁，
+//     清理路径（cleanup_connection 独占锁 + close）不会被发送阻塞，也没有"发到一半 fd 被关"的窗口。
+//
+// 为 TLS 预留：之后把 flush_outbox 里的 send 换成 SSL_write 即可，
+// 业务层和这里的函数签名都不用改。
 
-// 线程安全设计：
-//  1.持 conn_map_mtx 共享锁查表，期间 cleanup_connection 无法拿到独占锁去 erase/close，保证发送期间 fd 不会失效；
-//  2.拿到连接后锁住该连接自己的 send_mtx，多线程写同一 fd自动串行，消息不会交错；
-//  3.锁顺序单向：conn_map_mtx(共享) → Connection.send_mtx，任何路径都不得反向获取，避免死锁。
+enum class FlushResult {
+    DRAINED,   // 队列已写空
+    PENDING,   // 还有数据没写完（EAGAIN），等 EPOLLOUT 再试
+    ERROR,     // 连接已不可写，调用方应清理连接
+};
 
-// 未来升级 reactor + outbox 时，只需替换 post_to_fd /
-// post_to_uid 的函数体（改为塞发送队列 + 唤醒主线程），
-// 函数签名不变，业务层代码零改动。
-
-// 完整写入：处理 partial write（续写）和 EAGAIN（poll 等待可写后重试）。
-// 返回 true 表示全部写入成功；false 表示连接已不可写。
-bool safe_send(int fd, const std::string& msg);
-
-// 按 fd 发送（线程安全）
+// 按 fd 发送（线程安全，只入队不碰 socket）
 void post_to_fd(int fd, const std::string& msg);
 
 // 按 uid 发送（线程安全，用户不在线时静默丢弃）
 void post_to_uid(int uid, const std::string& msg);
+
+// 主线程调用：尽量把该连接的待发队列写出去
+FlushResult flush_outbox(int fd);
 
 // 线程安全获取 uid 对应的用户名（不存在返回空串）
 std::string get_name_of(int uid);

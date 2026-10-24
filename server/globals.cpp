@@ -14,6 +14,7 @@ std::unordered_map<int, std::shared_ptr<Connection>> fd_to_connections; // fd ->
 std::unordered_map<int, std::shared_ptr<Connection>> uid_to_connections;// uid -> Connection
 std::queue<int> closed_fds; // 关闭的 fd 队列
 std::mutex close_mtx; // 关闭队列的互斥锁
+int send_wakeup_fd = -1;   // reactor 唤醒用的 eventfd（main 启动时创建）
 std::shared_mutex rooms_mtx;          // rooms 容器的增删锁
 std::shared_mutex roomNameToId_mtx;   // roomNameToId 的增删锁
 std::shared_mutex conn_map_mtx;       // 四张连接表的容器锁（读共享/写独占）

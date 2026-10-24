@@ -650,7 +650,7 @@ void init_commands() {
 // ============================================================
 // 数据包入口
 // ============================================================
-int handle_packet(int fd, const json& j) {
+static int handle_packet_impl(int fd, const json& j) {
     // P0：在共享锁内确认连接存在并读取 uid 快照
     int conn_uid = -1;
     {
@@ -679,7 +679,6 @@ int handle_packet(int fd, const json& j) {
             std::cout << "Before findUserByName" << std::endl;
             Client client = DatabaseHandler::getInstance().findUserByName(username);
             std::cout << "After findUserByName" << std::endl;
-            std::cout << client.name << client.current_room_id << client.password << client.uid << '\n';
 
             int uid = client.uid;
 
@@ -915,4 +914,19 @@ int handle_packet(int fd, const json& j) {
     json args = j.value("args", json::object());
     int ret = handle_cmd(conn_uid, type, args);
     return ret;
+}
+
+// 数据包入口：字段类型不对时 nlohmann 的 value() 会抛 type_error，
+// 而这里是在 worker 线程里跑的，异常逃出线程函数就是 std::terminate（整服退出）。
+// 所以在最外层兜住，回一条 PARAM_ERROR 给客户端，而不是让服务器死掉。
+int handle_packet(int fd, const json& j) {
+    try {
+        return handle_packet_impl(fd, j);
+    } catch (const std::exception &e) {
+        std::cerr << "处理数据包异常: " << e.what() << std::endl;
+        std::string cmd = (j.is_object() && j.contains("type") && j["type"].is_string())
+                              ? j["type"].get<std::string>() : "unknown";
+        resp_err_fd(fd, cmd, errc::PARAM_ERROR, "参数类型错误");
+        return 0;
+    }
 }

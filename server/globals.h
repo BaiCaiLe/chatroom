@@ -27,6 +27,9 @@ extern std::unordered_map<int, std::shared_ptr<Connection>> uid_to_connections;/
 extern std::queue <int> closed_fds; // 关闭的 fd 队列
 extern std::mutex close_mtx; // 关闭队列的互斥锁
 
+// eventfd：worker 把消息塞进 Connection.outbox 后写一个字节，唤醒主循环去写 socket
+extern int send_wakeup_fd;
+
 // rooms 容器锁：保护房间的增删操作
 extern std::shared_mutex rooms_mtx;
 // roomNameToId 容器锁：保护房间名的增删操作

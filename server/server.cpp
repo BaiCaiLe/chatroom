@@ -1,6 +1,9 @@
 #include "server.h"
 #include "protocol.h"
 
+#include <sys/eventfd.h>
+#include <cstdint>
+
 using json = nlohmann::json;
 
 #define MAX_EVENTS 1024
@@ -51,6 +54,11 @@ void cleanup_connection(int fd) {
         uid = it->second->uid;
         room_id = it->second->current_room_id;
     }
+
+    // 尽力把 outbox 里剩下的消息写出去再关：心跳超时/踢人/exit 这类路径
+    // 都是"先入队一句告别，再立刻清理"，不 flush 的话客户端永远收不到。
+    // 非阻塞 send，写不完就算了（对端已经不在了才走这里）。
+    flush_outbox(fd);
 
     // 顶替检查：本 fd 的清理可能因 push_to_close_queue 延迟执行（如重复登录踢旧连接），
     // 此时同一 uid 的新连接可能已注册。若 uid 当前对应的 fd 已不是本 fd，
@@ -138,6 +146,44 @@ void cleanup_connection(int fd) {
     printf("连接 fd=%d 已清理\n", fd);
 }
 
+// 主线程专用：按需给连接加减 EPOLLOUT 关注位。
+// 只有 outbox 还有积压时才关心可写，排空后立刻摘掉；
+// 否则水平触发的 EPOLLOUT 会一直就绪，把 epoll_wait 变成忙等。
+static void set_write_interest(Connection &conn, bool on) {
+    if (conn.write_interest == on) return;
+    struct epoll_event ev;
+    ev.events = EPOLLIN | (on ? EPOLLOUT : 0);
+    ev.data.fd = conn.fd;
+    if (epoll_ctl(epoll_fd, EPOLL_CTL_MOD, conn.fd, &ev) < 0) {
+        perror("epoll_ctl MOD");
+        return;
+    }
+    conn.write_interest = on;
+}
+
+// 主线程专用：把所有有积压的连接扫一遍并尽量写出。
+// 只由 eventfd 唤醒触发（确实有 worker 入过队），不用每轮空扫全表。
+static void flush_pending_writes() {
+    std::vector<std::shared_ptr<Connection>> pending;
+    {
+        std::shared_lock<std::shared_mutex> map_lock(conn_map_mtx);
+        pending.reserve(fd_to_connections.size());
+        for (auto &pair : fd_to_connections) {
+            if (!pair.second || pair.second->pending_close) continue;
+            if (pair.second->outbox_bytes.load(std::memory_order_relaxed) == 0) continue;
+            pending.push_back(pair.second);
+        }
+    }
+    for (auto &conn : pending) {
+        FlushResult r = flush_outbox(conn->fd);
+        if (r == FlushResult::ERROR) {
+            push_to_close_queue(conn->fd);   // 对端已坏，交给关闭队列统一清理
+            continue;
+        }
+        set_write_interest(*conn, r == FlushResult::PENDING);
+    }
+}
+
 int main() {
     signal(SIGINT, signal_handler);
     signal(SIGTERM, signal_handler);
@@ -185,6 +231,13 @@ int main() {
     ev.events = EPOLLIN;
     ev.data.fd = sig_pipe[0];
     handle_error(epoll_ctl(epoll_fd, EPOLL_CTL_ADD, sig_pipe[0], &ev), "epoll_ctl ADD sig_pipe");
+
+    // outbox 唤醒通道：worker 入队后 write 一次计数，epoll_wait 立刻醒来去 flush
+    send_wakeup_fd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+    handle_error(send_wakeup_fd, "eventfd");
+    ev.events = EPOLLIN;
+    ev.data.fd = send_wakeup_fd;
+    handle_error(epoll_ctl(epoll_fd, EPOLL_CTL_ADD, send_wakeup_fd, &ev), "epoll_ctl ADD eventfd");
 
     init_commands();
 
@@ -251,6 +304,17 @@ int main() {
                 break;
             }
 
+            if (fd == send_wakeup_fd) {
+                // 有新消息入队：先把计数清掉（水平触发，不清就一直就绪），
+                // 再统一扫一遍待发队列把能写的都写出去。
+                // 清计数和 flush 必须在同一处：拆到循环开头的话计数已被清空，
+                // 下一轮读不到非零值就永远不会 flush。
+                uint64_t cnt = 0;
+                while (read(send_wakeup_fd, &cnt, sizeof(cnt)) > 0) {}
+                flush_pending_writes();
+                continue;
+            }
+
             if (fd == serverfd) {
                 int client_fd = accept(serverfd, (struct sockaddr*)&client_addr, &client_len);
                 if (client_fd < 0) {
@@ -292,6 +356,17 @@ int main() {
             if (!conn || conn->pending_close) {
                 continue;
             }
+
+            // 可写事件：说明之前 EAGAIN 的积压现在能继续写了
+            if (events[i].events & EPOLLOUT) {
+                FlushResult r = flush_outbox(fd);
+                if (r == FlushResult::ERROR) {
+                    cleanup_connection(fd);
+                    continue;
+                }
+                set_write_interest(*conn, r == FlushResult::PENDING);
+            }
+            if (!(events[i].events & EPOLLIN)) continue;
 
             char buffer[BUFFER_SIZE];
             int bytes = recv(fd, buffer, sizeof(buffer) - 1, 0);
@@ -337,6 +412,7 @@ int main() {
     save_users();
     close(serverfd);
     close(epoll_fd);
+    if (send_wakeup_fd >= 0) close(send_wakeup_fd);
     return 0;
 }
 

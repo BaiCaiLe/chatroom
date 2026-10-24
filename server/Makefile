@@ -2,7 +2,7 @@
 CXX = g++
 # libsodium 的 dev 包免 sudo 解压在 ~/deps/libsodium（apt-get download + dpkg -x），头文件在这里
 SODIUM_DIR = $(HOME)/deps/libsodium/usr
-CXXFLAGS = -std=c++17 -O2 -g -pthread -I. -I$(SODIUM_DIR)/include
+CXXFLAGS = -std=c++17 -O2 -g -pthread -MMD -MP -I. -I$(SODIUM_DIR)/include
 # 显式链接静态库：目录里的 .so 是断链软链接（目标在运行时包里，没一起解包），-lsodium 会静默回退吃 .a，
 # 与其靠回退机制碰运气，不如直接写死 .a 路径，行为可预期。代价：sodium 安全更新要重编译
 LDLIBS = $(SODIUM_DIR)/lib/x86_64-linux-gnu/libsodium.a
@@ -43,8 +43,12 @@ $(TSAN_TARGET): $(TSAN_OBJS)
 
 # 清理编译产物
 clean:
-	rm -f $(OBJS) $(TARGET) $(TSAN_TARGET)
+	rm -f $(OBJS) $(OBJS:.o=.d) $(TARGET) $(TSAN_TARGET)
 	rm -rf tsan
+
+# 头文件依赖（-MMD 自动生成 .d）：改 common.h/globals.h 时所有 include 它的 .o 会自动重编，
+# 否则 Connection 这种结构体一改布局，没重编的 .o 还在按旧偏移读写 → 堆破坏、随机段错误
+-include $(OBJS:.o=.d) $(TSAN_OBJS:.o=.d)
 
 # 声明伪目标
 .PHONY: all clean tsan

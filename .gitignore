@@ -17,6 +17,7 @@ client.exe
 # 对象文件（编译中间产物）
 *.o
 *.obj
+*.d
 *.a
 *.so
 *.dylib

@@ -11,6 +11,7 @@
 #include <errno.h>
 #include <map>
 #include <string>
+#include <deque>
 #include <pthread.h>
 #include <set>
 #include <cctype>
@@ -53,7 +54,15 @@ struct Connection{
     SessionPhase phase=PHASE_AUTH;
     time_t last_ping;
     std::atomic<bool> pending_close{false}; // 连接是否待关闭（worker 写 / 主循环读，需原子）
-    std::mutex send_mtx;        // 发送锁：多线程写同一 fd 时串行，防止消息交错
+
+    // ---- 发送队列（outbox）：worker 只入队，主线程负责真正写 socket ----
+    // 为什么：TLS 的 SSL* 不能跨线程，写必须收敛到 reactor 线程；
+    // 顺便让 worker 不再因对端不读而被阻塞。
+    std::mutex outbox_mtx;               // 保护 outbox / outbox_off
+    std::deque<std::string> outbox;      // 待发消息（保持入队顺序）
+    size_t outbox_off = 0;               // outbox.front() 已写出的字节数
+    std::atomic<size_t> outbox_bytes{0}; // 待发总字节，水位判断用（可无锁读）
+    bool write_interest = false;         // 是否已注册 EPOLLOUT（仅主线程读写）
 };
 struct RoomSession{
     int id;
