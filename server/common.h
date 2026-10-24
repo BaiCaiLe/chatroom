@@ -60,6 +60,7 @@ struct Connection{
     std::string recv_buffer; //缓冲区
     SessionPhase phase=PHASE_AUTH;
     time_t last_ping;
+    time_t connected_at;                    // 接入时刻：未认证超时从这一刻算，不随收包续命
     std::atomic<bool> pending_close{false}; // 连接是否待关闭（worker 写 / 主循环读，需原子）
 
     // ---- 发送队列（outbox）：worker 只入队，主线程负责真正写 socket ----

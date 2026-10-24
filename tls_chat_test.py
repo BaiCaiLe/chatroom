@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 # 原生 TLS 链路测试（9443）：TLS 登录/建房/双向聊天、明文与 TLS 混房广播、
 # 大数据量完整性（部分写/EPOLLOUT 续写）、close_notify 与 RST 断开、握手超时
-import socket, ssl, json, time, threading, sys, struct
+import socket, ssl, json, time, threading, sys, struct, select
 
 HOST = '127.0.0.1'
 TLS_PORT, PLAIN_PORT = 9443, 8009
@@ -36,6 +36,10 @@ class Client:
         if rcvbuf:
             raw.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, rcvbuf)
         self.tls = tls
+        # SSL 对象不是多线程安全的：读线程和主线程同时收发会把记录层状态搅坏
+        # （实测表现是随机 RECORD_LAYER_FAILURE，或服务端收到坏记录、首包丢失）。
+        # 所以 socket 操作统一串行化，读线程只在确实可读时才拿锁。
+        self.io_lock = threading.Lock()
         self.sock = make_ctx().wrap_socket(raw) if tls else raw
         self.version = self.sock.version() if tls else 'plain'
         self.sock.settimeout(0.5)
@@ -43,15 +47,26 @@ class Client:
         self.msgs = []
         self.bad_frames = 0
         self.alive = True
-        threading.Thread(target=self._read, daemon=True).start()
+        self.reader = threading.Thread(target=self._read, daemon=True)
+        self.reader.start()
 
     def _read(self):
         while self.alive:
+            with self.io_lock:
+                ready = self.tls and self.sock.pending() > 0
+            if not ready:
+                try:
+                    r, _, _ = select.select([self.sock], [], [], 0.05)
+                except (OSError, ValueError):
+                    break
+                if not r:
+                    continue
             try:
-                data = self.sock.recv(8192)
+                with self.io_lock:
+                    data = self.sock.recv(8192)
             except socket.timeout:
                 continue
-            except (OSError, ssl.SSLError):
+            except (OSError, ssl.SSLError, ValueError):
                 break
             if not data:
                 break
@@ -66,7 +81,9 @@ class Client:
                     self.bad_frames += 1
 
     def send(self, obj):
-        self.sock.sendall((json.dumps(obj, ensure_ascii=False) + '\n').encode())
+        payload = (json.dumps(obj, ensure_ascii=False) + '\n').encode()
+        with self.io_lock:
+            self.sock.sendall(payload)
 
     def wait_for(self, pred, timeout=6):
         t0 = time.time()
@@ -90,30 +107,34 @@ class Client:
         return [m for m in self.msgs if pred(m)]
 
     def stop_reader(self):
+        # 必须等读线程真正退出再关 socket：否则它在 select 上醒来时会对着
+        # 一个已经被复用给新连接的 fd 继续读，把别人的握手数据吞掉
         self.alive = False
-        time.sleep(0.2)
+        self.reader.join(timeout=2)
 
     def close_graceful(self):
         self.stop_reader()
-        try:
-            self.sock.unwrap()   # 发 close_notify 并等对端回包
-        except Exception:
-            pass
-        try:
-            self.sock.close()
-        except Exception:
-            pass
+        with self.io_lock:
+            try:
+                self.sock.unwrap()   # 发 close_notify 并等对端回包
+            except Exception:
+                pass
+            try:
+                self.sock.close()
+            except Exception:
+                pass
 
     def close_rst(self):
         self.stop_reader()
-        try:
-            self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack('ii', 1, 0))
-        except Exception:
-            pass
-        try:
-            self.sock.close()
-        except Exception:
-            pass
+        with self.io_lock:
+            try:
+                self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack('ii', 1, 0))
+            except Exception:
+                pass
+            try:
+                self.sock.close()
+            except Exception:
+                pass
 
 
 def chat_of(name):

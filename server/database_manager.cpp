@@ -1,5 +1,6 @@
 #include "database_manager.h"
 #include "globals.h"
+#include <cstdlib>
 
 DatabaseHandler& DatabaseHandler::getInstance() {
     static DatabaseHandler instance;
@@ -15,6 +16,10 @@ bool DatabaseHandler::init(const std::string& host, const std::string& user,
                            const std::string& password, const std::string& database,
                            int port=3306) {
     std::lock_guard<std::mutex> lock(mtx_); // 防止多线程同时初始化
+    host_ = host;
+    user_ = user;
+    pass_ = password;
+    database_ = database;
     try {
         // 1. 获取 MySQL 驱动实例
         sql::mysql::MySQL_Driver* driver = sql::mysql::get_mysql_driver_instance();
@@ -32,6 +37,24 @@ bool DatabaseHandler::init(const std::string& host, const std::string& user,
         return false;
     }
 }
+
+bool DatabaseHandler::initFromEnv() {
+    const char* pass = std::getenv("CHATROOM_DB_PASSWORD");
+    if (!pass || !*pass) {
+        std::cerr << "[Database] 缺少环境变量 CHATROOM_DB_PASSWORD，拒绝启动" << std::endl;
+        return false;
+    }
+    auto env_or = [](const char* name, const char* fallback) {
+        const char* v = std::getenv(name);
+        return (v && *v) ? std::string(v) : std::string(fallback);
+    };
+    return init(env_or("CHATROOM_DB_HOST", "tcp://127.0.0.1:3306"),
+                env_or("CHATROOM_DB_USER", "chatuser"),
+                pass,
+                env_or("CHATROOM_DB_NAME", "chatroom"),
+                3306);
+}
+
 bool DatabaseHandler::getUserPassword(const std::string& username,std::string& passwordWaited) {
     try {
         sql::Connection* conn = getThreadLocalConnection();
@@ -161,8 +184,18 @@ bool DatabaseHandler::updateUserRoom(int uid, int roomId) {
         int affected = pstmt->executeUpdate();
         delete pstmt;
         if (affected == 0) {
-            std::cerr << "[Database] 未找到 uid=" << uid << " 的用户" << std::endl;
-            return false;
+            // executeUpdate 返回的是"实际改变的行数"，新值和旧值相同也返回 0
+            // （比如 uid 本来就不在任何房间，退出/断线时又写一次 -1），
+            // 不能据此判定用户不存在。再查一次：真的查不到才算失败
+            std::unique_ptr<sql::PreparedStatement> check(
+                conn->prepareStatement("SELECT 1 FROM users WHERE uid = ?")
+            );
+            check->setInt(1, uid);
+            std::unique_ptr<sql::ResultSet> res(check->executeQuery());
+            if (!res->next()) {
+                std::cerr << "[Database] 未找到 uid=" << uid << " 的用户" << std::endl;
+                return false;
+            }
         }
         return true;
     } catch (const sql::SQLException& e) {
@@ -896,8 +929,8 @@ sql::Connection* DatabaseHandler::getThreadLocalConnection() {
     if (!conn) {
         try {
             sql::mysql::MySQL_Driver* driver = sql::mysql::get_mysql_driver_instance();
-            conn = std::unique_ptr<sql::Connection>(driver->connect("tcp://127.0.0.1:3306", "chatuser", "123456"));
-            conn->setSchema("chatroom");
+            conn = std::unique_ptr<sql::Connection>(driver->connect(host_, user_, pass_));
+            conn->setSchema(database_);
             conn->setClientOption("characterSetResults", "utf8mb4");
         } catch (const sql::SQLException& e) {
             std::cerr << "Thread-local DB connection failed: " << e.what() << std::endl;

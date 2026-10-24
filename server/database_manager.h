@@ -15,6 +15,8 @@ public:
     sql::Connection* getConnection();
     static DatabaseHandler& getInstance();
     bool init(const std::string& host, const std::string& user, const std::string& password, const std::string& database,int port);
+    // 从 CHATROOM_DB_* 环境变量读连接参数；密码必填，缺了直接失败
+    bool initFromEnv();
     DatabaseHandler(const DatabaseHandler&) = delete;
     DatabaseHandler& operator=(const DatabaseHandler&) = delete;
     bool getUserPassword(const std::string& username, std::string& passwordWaited);
@@ -82,5 +84,7 @@ public:
 private:
     sql::Connection*conn_{nullptr};
     std::mutex mtx_;
+    // init 时写入（启动阶段、工作线程创建之前），之后所有线程只读
+    std::string host_, user_, pass_, database_;
     sql::Connection* getThreadLocalConnection();
 };

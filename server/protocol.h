@@ -73,8 +73,14 @@ inline void event_room(int room_id, const std::string& event, const json& data,
 }
 
 // 系统事件（连接级异常：心跳超时/服务器满/坏包），code 供客户端区分处理
+inline std::string sys_event_line(const std::string& code, const std::string& message) {
+    json j{{"type", "event"}, {"event", "system"},
+           {"data", {{"code", code}, {"message", message}}}};
+    return proto_line(j);
+}
+
 inline void sys_event_fd(int fd, const std::string& code, const std::string& message) {
-    event_fd(fd, "system", json{{"code", code}, {"message", message}});
+    post_to_fd(fd, sys_event_line(code, message));
 }
 
 // ---------- 错误码常量（全局唯一枚举） ----------

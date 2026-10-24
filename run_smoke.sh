@@ -1,6 +1,14 @@
 #!/bin/bash
 PORT=8009
 
+# 数据库口令不在仓库里：环境变量优先，本地开发从 .env.local 读（已 gitignore）
+ENV_FILE=/home/le/chatroom/.env.local
+if [ -f "$ENV_FILE" ]; then
+    set -a; . "$ENV_FILE"; set +a
+fi
+: "${CHATROOM_DB_PASSWORD:?未设置 CHATROOM_DB_PASSWORD（可写进 /home/le/chatroom/.env.local）}"
+DB_USER=${CHATROOM_DB_USER:-chatuser}
+
 # 等 8009 端口释放（旧服务器进程真的退出了）。
 # 固定 sleep 的坑：旧进程退出时要保存状态，慢的话 0.5 秒还没放掉端口，
 # 新进程 bind 失败直接死，后面的测试全部"连接被拒"——负路径验证那轮就翻在这
@@ -38,7 +46,7 @@ start_server() {
 # mysqld 恰好在重启窗口，清理静默失败，崩溃测试对着上一轮的旧数据通过了）
 CLEAN_OK=0
 for i in $(seq 1 30); do
-    if mysql -uchatuser -p123456 chatroom < /home/le/chatroom/cleanup_test_data.sql 2>/dev/null; then
+    if mysql -u"$DB_USER" -p"$CHATROOM_DB_PASSWORD" chatroom < /home/le/chatroom/cleanup_test_data.sql 2>/dev/null; then
         CLEAN_OK=1
         break
     fi
@@ -102,7 +110,7 @@ kill $SRV 2>/dev/null
 wait_port_free
 
 # 密码哈希断言：测试账号落库必须是哈希形态（$argon2 前缀），不能是明文
-HASHCHK=$(mysql -uchatuser -p123456 chatroom -N -e "SELECT password FROM users WHERE name='smokeaaa';" 2>/dev/null)
+HASHCHK=$(mysql -u"$DB_USER" -p"$CHATROOM_DB_PASSWORD" chatroom -N -e "SELECT password FROM users WHERE name='smokeaaa';" 2>/dev/null)
 RC5=0
 case "$HASHCHK" in
     '$argon2'*) echo 'PASS 密码落库为哈希' ;;

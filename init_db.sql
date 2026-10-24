@@ -1,5 +1,5 @@
 -- 一键重建整个 chatroom 库（测试环境用：会清掉所有用户和房间数据）
--- 用法：mysql --default-character-set=utf8mb4 -uchatuser -p123456 < init_db.sql
+-- 用法：mysql --default-character-set=utf8mb4 -u chatuser -p < init_db.sql   （密码交互输入，不写进仓库）
 -- （--default-character-set 必须带：seed 行的"大厅"要与内存 lobby 名逐字节一致）
 --
 -- 大厅占掉 rooms 自增的第一格：服务端 defaultRoomId=1，

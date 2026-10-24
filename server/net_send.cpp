@@ -32,22 +32,30 @@ void post_to_fd(int fd, const std::string& msg) {
         if (it == fd_to_connections.end() || !it->second) return;  // 连接不存在或已清理
         conn = it->second;
     }
-    if (conn->pending_close) return;   // 正在关闭的连接不再收新消息
 
     bool over_limit = false;
     {
         std::lock_guard<std::mutex> out_lock(conn->outbox_mtx);
-        conn->outbox.push_back(msg);
-        conn->outbox_bytes.fetch_add(msg.size(), std::memory_order_relaxed);
-        over_limit = conn->outbox_bytes.load(std::memory_order_relaxed) > MAX_OUTBOX_BYTES;
-    }
-    wake_reactor();
+        // 上一次无锁检查之后 pending_close 可能才被置位，必须在 outbox 锁内
+        // 再查一次（push_to_close_queue 也是持这把锁置位），否则消息会入队到
+        // 一个已经排队等关闭的连接，永远没人再 flush
+        if (conn->pending_close.load(std::memory_order_relaxed)) return;
 
-    // 队列超水位：对端只连不读，继续攒会吃光内存，直接交给主线程清理
+        size_t projected = conn->outbox_bytes.load(std::memory_order_relaxed) + msg.size();
+        if (projected <= MAX_OUTBOX_BYTES) {
+            conn->outbox_bytes.store(projected, std::memory_order_relaxed);
+            conn->outbox.push_back(msg);
+        } else {
+            // 超水位就先别入队：真塞进去只会继续吃内存。放锁后再走关闭流程
+            over_limit = true;
+        }
+    }
+
     if (over_limit) {
-        printf("[send] fd=%d 待发积压超过 %zu 字节，判定对端失联，断开\n", fd, MAX_OUTBOX_BYTES);
+        printf("[send] fd=%d 待发积压将超过 %zu 字节，判定对端失联，断开\n", fd, MAX_OUTBOX_BYTES);
         push_to_close_queue(fd);
     }
+    wake_reactor();   // 正常入队要 flush；超水位要主线程尽快执行清理
 }
 
 // 按 uid 发送（找不到 fd 说明不在线，静默丢弃）

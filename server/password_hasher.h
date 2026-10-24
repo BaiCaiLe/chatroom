@@ -1,10 +1,10 @@
 #pragma once
 #include <string>
 
-// 用户密码哈希（argon2i，libsodium）。libsodium 只允许在本模块出现，别处不感知依赖。
+// 用户密码哈希（argon2id，libsodium）。libsodium 只允许在本模块出现，别处不感知依赖。
 namespace PasswordHasher {
 
-// 明文 → 哈希串（$argon2i$...）。失败（内存不足）返回空串，调用方必须当注册/改密失败处理
+// 明文 → 哈希串（$argon2id$...）。失败（内存不足）返回空串，调用方必须当注册/改密失败处理
 std::string hash(const std::string& plaintext);
 
 // 校验：storedHash 是库里取出的串，plaintext 是线上来的明文。格式非法的串一律返回 false

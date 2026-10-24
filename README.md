@@ -71,12 +71,34 @@ cd ..
 make
 ```
 
-### 4. 启动服务端（新终端）
+### 4. 准备数据库并启动服务端（新终端）
+
+数据库口令不写进代码，走环境变量：
+
+| 变量 | 必填 | 默认值 |
+|------|------|--------|
+| `CHATROOM_DB_PASSWORD` | 是 | 无，缺了服务端拒绝启动 |
+| `CHATROOM_DB_HOST` | 否 | `tcp://127.0.0.1:3306` |
+| `CHATROOM_DB_USER` | 否 | `chatuser` |
+| `CHATROOM_DB_NAME` | 否 | `chatroom` |
+
+首次部署还需要一个只对 `chatroom` 库有权限的数据库账号（密码自己定）：
+
+```sql
+CREATE USER 'chatuser'@'localhost' IDENTIFIED BY '换成你的强密码';
+GRANT ALL PRIVILEGES ON chatroom.* TO 'chatuser'@'localhost';
+```
 
 ```bash
+# 建库建表（会清空数据）
+mysql --default-character-set=utf8mb4 -u chatuser -p < init_db.sql
+
+export CHATROOM_DB_PASSWORD='你的数据库密码'
 cd server
 ./chat_server
 ```
+
+> 本地开发可以把 `export` 放进 `chatroom/.env.local`，启动前 `set -a; . ./.env.local; set +a`；该文件已在 `.gitignore` 里。线上用 systemd 的 `EnvironmentFile=` 注入，别写回源码。
 
 看到以下输出说明启动成功：
 

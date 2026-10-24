@@ -31,6 +31,7 @@ int add_client(int fd, bool tls) {
     conn->recv_buffer.clear();
     conn->phase = PHASE_AUTH;
     conn->last_ping = time(NULL);   //记录接入时间
+    conn->connected_at = conn->last_ping;  // 未认证/握手阶段超时从这里算
     conn->pending_close = false;
 
     if (tls) {

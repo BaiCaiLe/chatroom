@@ -311,8 +311,8 @@ int main() {
     signal(SIGTERM, signal_handler);
     signal(SIGPIPE, SIG_IGN);
 
-    if (!DatabaseHandler::getInstance().init("tcp://127.0.0.1:3306", "chatuser", "123456", "chatroom", 3306)) {
-        std::cerr << "数据库初始化失败，无法启动服务器" << std::endl;
+    if (!DatabaseHandler::getInstance().initFromEnv()) {
+        std::cerr << "数据库初始化失败，无法启动服务器（检查 CHATROOM_DB_* 环境变量）" << std::endl;
         return -1;
     }
     std::cout << "数据库初始化成功" << std::endl;
@@ -389,7 +389,18 @@ int main() {
                 close_fd = closed_fds.front();
                 closed_fds.pop();
             }
-            cleanup_connection(close_fd);
+            // 队列里可能有同一个 fd 的多条记录（多个 worker 各自判定要关）。
+            // 第一次 cleanup 已经 erase + close，之后的记录对应的 fd 号可能
+            // 已被系统复用给新连接，再 cleanup 就会误杀别人。
+            // 只认"表里还在且确实标了 pending_close"的，其余丢弃。
+            bool still_closing = false;
+            {
+                std::shared_lock<std::shared_mutex> map_lock(conn_map_mtx);
+                auto it = fd_to_connections.find(close_fd);
+                still_closing = (it != fd_to_connections.end() && it->second &&
+                                 it->second->pending_close.load(std::memory_order_relaxed));
+            }
+            if (still_closing) cleanup_connection(close_fd);
         }
 
         int nfds = epoll_wait(epoll_fd, events, MAX_EVENTS, 1000);
@@ -412,17 +423,16 @@ int main() {
                 Connection &conn = *pair.second;
                 if (conn.uid != -1 && (now - conn.last_ping) > 30) {
                     timeout_fds.push_back(pair.first);
-                } else if (conn.tls_state == TlsState::HANDSHAKING &&
-                           (now - conn.last_ping) > 10) {
-                    // 连上来却迟迟不完成握手（不发 ClientHello 或半途挂住）：
-                    // 这类连接 uid 还是 -1，不设个上限会永久占着 fd
+                } else if (conn.uid == -1 && (now - conn.connected_at) > 10) {
+                    // 还没认证的连接（含 TLS 握手走到一半就挂住的）从接入时刻算超时。
+                    // 这类连接 uid 还是 -1，没有心跳可依赖，不设上限就能永久占着 fd
                     timeout_fds.push_back(pair.first);
                 }
             }
         }
         for (int fd : timeout_fds) {
-            printf("连接超时（心跳/握手），断开 fd=%d\n", fd);
-            sys_event_fd(fd, "HEARTBEAT_TIMEOUT", "心跳超时，连接断开");
+            printf("连接超时（心跳/未认证），断开 fd=%d\n", fd);
+            sys_event_fd(fd, "HEARTBEAT_TIMEOUT", "连接超时，请重新连接");
             cleanup_connection(fd);
         }
 
@@ -457,7 +467,17 @@ int main() {
                     continue;
                 }
                 if (fd_to_connections.size() >= MAX_CLIENTS) {
-                    sys_event_fd(client_fd, errc::SERVER_FULL, "聊天室已满，请稍后再试。");
+                    // 这条连接还没入表、也没进 epoll，用不了 outbox（本函数返回后
+                    // 没人会 flush 它）。明文连接直接 ::send 一次尽力而为；
+                    // TLS 连接此时握手都还没开始，加密不出去，只能记日志后关闭
+                    if (!from_tls) {
+                        std::string line = sys_event_line(errc::SERVER_FULL, "聊天室已满，请稍后再试。");
+                        ssize_t n = ::send(client_fd, line.data(), line.size(), MSG_NOSIGNAL);
+                        printf("拒接 fd=%d（已满），SERVER_FULL %s\n", client_fd,
+                               n == (ssize_t)line.size() ? "已送达" : "发送失败");
+                    } else {
+                        printf("拒接 fd=%d（已满），TLS 连接无法下发 SERVER_FULL，直接关闭\n", client_fd);
+                    }
                     close(client_fd);
                     continue;
                 }
@@ -485,8 +505,9 @@ int main() {
                 std::shared_lock<std::shared_mutex> map_lock(conn_map_mtx);
                 auto it = fd_to_connections.find(fd);
                 if (it == fd_to_connections.end()) {
-                    epoll_ctl(epoll_fd, EPOLL_CTL_DEL, fd, NULL);
-                    close(fd);
+                    // 表里没有说明连接已被清理，fd 可能已关闭、甚至被系统复用给
+                    // 新连接。这里再 DEL/close 就是老 bug：二次 close 会误杀复用后的 fd。
+                    // epoll 在 fd 关闭时会自动摘掉注册，什么都不做才安全
                     continue;
                 }
                 conn = it->second;
@@ -504,8 +525,13 @@ int main() {
                     printf("TLS 握手完成 fd=%d：%s\n", fd, tls_desc(conn->ssl).c_str());
                     conn->tls_state = TlsState::READY;
                     conn->tls_want_write = false;
-                    // 不 continue：这次事件里可能已经带着应用数据（TLS1.3 常见），
-                    // 接着走下面的读写路径，SSL_read 会把它们取出来
+                    // 握手可能是在 EPOLLOUT 事件上完成的（SSL_accept 还有待写数据时，
+                    // 只有 socket 可写才会再次触发它）。此时 SSL 缓冲区里可能已经躺着
+                    // 客户端握手后立刻发的第一条包——TLS1.3 常把它和 Finished 粘在一个
+                    // TCP 段里，socket 上不会再有新的 EPOLLIN，不主动读就会一直卡住。
+                    if (!read_and_dispatch(fd, conn, pool, executor)) continue;
+                    refresh_write_interest(*conn);
+                    continue;
                 } else if (tr == TlsResult::WANT) {
                     conn->tls_want_write = want_write;
                     refresh_write_interest(*conn);
@@ -558,10 +584,16 @@ void save_users() {
 void push_to_close_queue(int fd) {
     std::lock_guard<std::mutex> lock(close_mtx);
 
-    std::shared_lock<std::shared_mutex> map_lock(conn_map_mtx);
-    auto it = fd_to_connections.find(fd);
-    if (it != fd_to_connections.end() && it->second) {
-        it->second->pending_close = true;
+    {
+        std::shared_lock<std::shared_mutex> map_lock(conn_map_mtx);
+        auto it = fd_to_connections.find(fd);
+        if (it != fd_to_connections.end() && it->second) {
+            // 置位必须和 post_to_fd 复查用同一把 outbox 锁：
+            // 否则"post 刚复查完 pending_close=false"与"这里置位"可以交错，
+            // 消息就会入队到一个正在关闭的连接上，永远发不出去
+            std::lock_guard<std::mutex> out_lock(it->second->outbox_mtx);
+            it->second->pending_close = true;
+        }
     }
 
     closed_fds.push(fd);

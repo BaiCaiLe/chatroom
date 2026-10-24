@@ -1,5 +1,11 @@
 #!/bin/bash
 # TSan 压测编排：启 TSan 版服务器 → 跑压测 → 收集 TSan 报告
+
+# 数据库口令走环境变量，本地从 .env.local 读（已 gitignore）
+if [ -f /home/le/chatroom/.env.local ]; then
+    set -a; . /home/le/chatroom/.env.local; set +a
+fi
+
 pkill -f chat_server 2>/dev/null
 sleep 0.5
 cd /home/le/chatroom/server
