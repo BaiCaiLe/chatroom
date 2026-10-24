@@ -1,6 +1,7 @@
 #include "net_send.h"
 #include "globals.h"
 #include "server.h"     // push_to_close_queue
+#include "tls.h"
 
 #include <sys/socket.h>
 #include <cerrno>
@@ -62,7 +63,7 @@ void post_to_uid(int uid, const std::string& msg) {
 }
 
 // 主线程专用：把 outbox 尽量写出去。
-// 内部持 outbox_mtx，但 fd 是非阻塞的，send 不会卡住主循环太长时间。
+// 内部持 outbox_mtx，但 fd 是非阻塞的，send/SSL_write 不会卡住主循环太长时间。
 FlushResult flush_outbox(int fd) {
     std::shared_ptr<Connection> conn;
     {
@@ -72,31 +73,53 @@ FlushResult flush_outbox(int fd) {
         conn = it->second;
     }
 
-    // 阶段 2 还没有接上 SSL_write：TLS 连接上的待发数据一律不写 socket，
-    // 宁可丢掉也绝不能降级成明文发出去（阶段 3 这里换成 SSL_write）
-    if (conn->ssl) return FlushResult::DRAINED;
+    // 握手没完成前不能写：SSL_write 在握手态会失败。业务上这之前也没有待发数据
+    if (conn->ssl && conn->tls_state != TlsState::READY) return FlushResult::DRAINED;
 
     std::lock_guard<std::mutex> out_lock(conn->outbox_mtx);
     while (!conn->outbox.empty()) {
         std::string &front = conn->outbox.front();
         size_t remain = front.size() - conn->outbox_off;
-        ssize_t n = ::send(fd, front.data() + conn->outbox_off, remain, MSG_NOSIGNAL);
-        if (n > 0) {
-            size_t sent = static_cast<size_t>(n);
-            conn->outbox_off += sent;
-            conn->outbox_bytes.fetch_sub(sent, std::memory_order_relaxed);
-            if (conn->outbox_off == front.size()) {   // 本条写完，换下一条
-                conn->outbox.pop_front();
-                conn->outbox_off = 0;
+        size_t sent = 0;
+
+        if (conn->ssl) {
+            ssize_t n = 0;
+            bool want_write = false;
+            std::string err;
+            TlsIoResult r = tls_write(conn->ssl, front.data() + conn->outbox_off, remain,
+                                      n, want_write, err);
+            if (r == TlsIoResult::RETRY) {
+                // 等可写靠 outbox_bytes>0 自动挂 EPOLLOUT；等可读则必须摘掉，
+                // 否则水平触发的 EPOLLOUT 会一直就绪、主循环空转
+                conn->tls_want_read = !want_write;
+                return FlushResult::PENDING;
             }
-            continue;
+            if (r != TlsIoResult::OK) {
+                printf("[send] fd=%d TLS 写失败：%s\n", fd, err.c_str());
+                return FlushResult::ERROR;
+            }
+            sent = static_cast<size_t>(n);
+        } else {
+            ssize_t n = ::send(fd, front.data() + conn->outbox_off, remain, MSG_NOSIGNAL);
+            if (n > 0) {
+                sent = static_cast<size_t>(n);
+            } else if (n < 0 && errno == EINTR) {
+                continue;
+            } else if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+                return FlushResult::PENDING;   // 缓冲区满，等 EPOLLOUT
+            } else {
+                return FlushResult::ERROR;     // EPIPE / ECONNRESET 等，连接已坏
+            }
         }
-        if (n < 0 && errno == EINTR) continue;
-        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
-            return FlushResult::PENDING;   // 缓冲区满，等 EPOLLOUT
+
+        conn->outbox_off += sent;
+        conn->outbox_bytes.fetch_sub(sent, std::memory_order_relaxed);
+        if (conn->outbox_off == front.size()) {   // 本条写完，换下一条
+            conn->outbox.pop_front();
+            conn->outbox_off = 0;
         }
-        return FlushResult::ERROR;         // EPIPE / ECONNRESET 等，连接已坏
     }
+    conn->tls_want_read = false;   // 写侧不再等可读
     return FlushResult::DRAINED;
 }
 

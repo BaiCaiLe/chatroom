@@ -10,12 +10,13 @@
 //
 // 线程模型（outbox）：
 //  1. worker 不再直接 send：加锁把消息追加到 Connection.outbox，再写 eventfd 唤醒主循环；
-//  2. 只有主线程（reactor）在 flush_outbox 里调 send，同一 fd 的写入天然单线程、不会交错；
+//  2. 只有主线程（reactor）在 flush_outbox 里调 send / SSL_write，
+//     同一 fd 的写入天然单线程、不会交错（SSL* 也因此不用加锁）；
 //  3. 查表只持 conn_map_mtx 共享锁，拿到 shared_ptr 即放锁，
 //     清理路径（cleanup_connection 独占锁 + close）不会被发送阻塞，也没有"发到一半 fd 被关"的窗口。
 //
-// 为 TLS 预留：之后把 flush_outbox 里的 send 换成 SSL_write 即可，
-// 业务层和这里的函数签名都不用改。
+// TLS 连接在 flush_outbox 里走 SSL_write（部分写/换缓冲区重试都支持），
+// 业务层完全无感：仍然只是 post_to_fd / post_to_uid。
 
 enum class FlushResult {
     DRAINED,   // 队列已写空

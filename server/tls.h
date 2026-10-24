@@ -6,6 +6,7 @@
 // 阶段 1 的 outbox 就是为了保证这一点。
 
 #include <openssl/ssl.h>
+#include <sys/types.h>
 #include <string>
 
 // 进程启动时调一次：加载证书/私钥，建好 SSL_CTX。失败时 err 里有原因
@@ -24,6 +25,23 @@ enum class TlsResult {
 // 推进一次握手（调一次 SSL_accept）。
 // want_write 输出本次是不是在等 socket 可写，调用方据此加减 EPOLLOUT
 TlsResult tls_handshake_step(SSL* ssl, bool& want_write, std::string& err);
+
+// SSL_read / SSL_write 的结果：把 OpenSSL 的一堆错误码收敛成四种调用方真会分支的情况
+enum class TlsIoResult {
+    OK,      // 成功，n 是本次读/写的字节数（可能是部分写）
+    RETRY,   // 没进展，等 socket 可读/可写；want_write 指出等哪个
+    CLOSED,  // 读：对端发了 close_notify（或直接断 TCP）；写：连接已不可用
+    ERROR,   // 致命错误，err 里有原因，调用方应断开
+};
+
+// 读一段（调一次 SSL_read）。OK 时 n>0；len 不要超过 INT_MAX
+TlsIoResult tls_read(SSL* ssl, void* buf, size_t len, ssize_t& n, bool& want_write, std::string& err);
+
+// 写一段（调一次 SSL_write）。开了 PARTIAL_WRITE，OK 时 n 可能小于 len
+TlsIoResult tls_write(SSL* ssl, const void* buf, size_t len, ssize_t& n, bool& want_write, std::string& err);
+
+// 尽力发 close_notify：非阻塞、只调一次，等不到对端回包就算了
+void tls_shutdown(SSL* ssl);
 
 // 协议版本 + 密码套件，握手成功后打日志用
 std::string tls_desc(SSL* ssl);

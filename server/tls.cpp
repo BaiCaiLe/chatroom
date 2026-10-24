@@ -39,6 +39,9 @@ bool tls_init(const std::string& cert_path, const std::string& key_path, std::st
     // 只允许 TLS1.2 及以上：1.0/1.1 已被各大浏览器与合规要求淘汰
     SSL_CTX_set_min_proto_version(ctx, TLS1_2_VERSION);
     SSL_CTX_set_options(ctx, SSL_OP_NO_COMPRESSION);
+    // 聊天协议没有重协商需求：关掉它，SSL_read/SSL_write 就不会在数据中途
+    // 因为对端发起重协商而返回 WANT_READ，I/O 状态机简单一大截
+    SSL_CTX_set_options(ctx, SSL_OP_NO_RENEGOTIATION);
 
     if (SSL_CTX_use_certificate_chain_file(ctx, cert_path.c_str()) != 1) {
         err = "加载证书失败(" + cert_path + "): " + queue_error();
@@ -102,6 +105,94 @@ TlsResult tls_handshake_step(SSL* ssl, bool& want_write, std::string& err) {
             err = describe_ssl_error(ssl, code);
             return TlsResult::FATAL;
     }
+}
+
+TlsIoResult tls_read(SSL* ssl, void* buf, size_t len, ssize_t& n, bool& want_write, std::string& err) {
+    ERR_clear_error();
+    n = 0;
+    int ret = SSL_read(ssl, buf, static_cast<int>(len));
+    if (ret > 0) {
+        n = ret;
+        return TlsIoResult::OK;
+    }
+
+    int code = SSL_get_error(ssl, ret);
+    switch (code) {
+        case SSL_ERROR_WANT_READ:
+            want_write = false;
+            return TlsIoResult::RETRY;
+        case SSL_ERROR_WANT_WRITE:
+            want_write = true;
+            return TlsIoResult::RETRY;
+        case SSL_ERROR_ZERO_RETURN:
+            return TlsIoResult::CLOSED;
+        case SSL_ERROR_SSL: {
+            // OpenSSL 3 把"对端没发 close_notify 就断 TCP"报成 unexpected eof，
+            // 语义上就是断开，不该按错误刷日志
+            unsigned long e = ERR_peek_error();
+            if (e != 0 && ERR_GET_LIB(e) == ERR_LIB_SSL &&
+                ERR_GET_REASON(e) == SSL_R_UNEXPECTED_EOF_WHILE_READING) {
+                ERR_clear_error();
+                return TlsIoResult::CLOSED;
+            }
+            err = describe_ssl_error(ssl, code);
+            return TlsIoResult::ERROR;
+        }
+        case SSL_ERROR_SYSCALL:
+            if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) {
+                want_write = false;
+                return TlsIoResult::RETRY;
+            }
+            // ret==0 且 errno 也是 0：对端没发 close_notify 直接断了 TCP
+            if (errno == 0) return TlsIoResult::CLOSED;
+            err = describe_ssl_error(ssl, code);
+            return TlsIoResult::ERROR;
+        default:
+            err = describe_ssl_error(ssl, code);
+            return TlsIoResult::ERROR;
+    }
+}
+
+TlsIoResult tls_write(SSL* ssl, const void* buf, size_t len, ssize_t& n, bool& want_write, std::string& err) {
+    ERR_clear_error();
+    n = 0;
+    int ret = SSL_write(ssl, buf, static_cast<int>(len));
+    if (ret > 0) {
+        n = ret;
+        return TlsIoResult::OK;
+    }
+
+    int code = SSL_get_error(ssl, ret);
+    switch (code) {
+        case SSL_ERROR_WANT_WRITE:
+            want_write = true;
+            return TlsIoResult::RETRY;
+        case SSL_ERROR_WANT_READ:
+            want_write = false;
+            return TlsIoResult::RETRY;
+        case SSL_ERROR_ZERO_RETURN:
+            err = "对端已关闭 TLS 连接";
+            return TlsIoResult::ERROR;
+        case SSL_ERROR_SYSCALL:
+            if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) {
+                want_write = true;
+                return TlsIoResult::RETRY;
+            }
+            err = describe_ssl_error(ssl, code);
+            return TlsIoResult::ERROR;
+        default:
+            err = describe_ssl_error(ssl, code);
+            return TlsIoResult::ERROR;
+    }
+}
+
+void tls_shutdown(SSL* ssl) {
+    if (!ssl) return;
+    ERR_clear_error();
+    // 非阻塞：返回 0（等对端 close_notify）或 -1(WANT) 都不重试，
+    // 连接本来就要关了，尽力把 close_notify 塞进 TCP 缓冲区即可
+    SSL_shutdown(ssl);
+    ERR_clear_error();
 }
 
 std::string tls_desc(SSL* ssl) {

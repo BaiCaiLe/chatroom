@@ -74,7 +74,8 @@ struct Connection{
     // ---- TLS（SSL* 只能 reactor 线程碰） ----
     SSL *ssl = nullptr;                  // 空 = 明文连接
     TlsState tls_state = TlsState::PLAINTEXT;
-    bool tls_want_write = false;         // 握手/将来的读路径在等 socket 可写
+    bool tls_want_write = false;         // SSL 层在等 socket 可写才能前进（握手/读路径都可能置位）
+    bool tls_want_read = false;          // SSL_write 在等 socket 可读：此时不能再挂 EPOLLOUT，否则水平触发空转
 };
 struct RoomSession{
     int id;

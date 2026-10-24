@@ -84,12 +84,14 @@ void cleanup_connection(int fd) {
 
     // 尽力把 outbox 里剩下的消息写出去再关：心跳超时/踢人/exit 这类路径
     // 都是"先入队一句告别，再立刻清理"，不 flush 的话客户端永远收不到。
-    // 非阻塞 send，写不完就算了（对端已经不在了才走这里）。
-    flush_outbox(fd);
+    // 非阻塞 send/SSL_write，写不完就算了（对端已经不在了才走这里）。
+    FlushResult flushed = flush_outbox(fd);
 
-    // SSL 必须在最后一次 flush 之后释放（阶段 3 的 flush 要走 SSL_write），
-    // 且 SSL_free 不关 fd —— fd 仍由本函数末尾 close
+    // SSL 必须在最后一次 flush 之后释放（flush 走的就是 SSL_write），
+    // 且 SSL_free 不关 fd —— fd 仍由本函数末尾 close。
+    // close_notify 只在数据排空后发：outbox 还有积压说明对端根本不收了，别让 close_notify 插队
     if (dying->ssl) {
+        if (flushed == FlushResult::DRAINED) tls_shutdown(dying->ssl);
         tls_free(dying->ssl);
         dying->ssl = nullptr;
     }
@@ -181,11 +183,13 @@ void cleanup_connection(int fd) {
 }
 
 // 主线程专用：按需给连接加减 EPOLLOUT 关注位。
-// "要可写"有两个来源：TLS 握手在等可写、outbox 还有积压，共用一个关注位。
-// 都不需要时立刻摘掉；否则水平触发的 EPOLLOUT 会一直就绪，把 epoll_wait 变成忙等。
+// "要可写"的来源：TLS 握手在等可写、读路径被 WANT_WRITE 卡住、outbox 还有积压。
+// 例外：SSL_write 明确在等可读（tls_want_read）时不能只看积压，
+// 否则水平触发的 EPOLLOUT 会一直就绪、epoll_wait 变成忙等。
+// 都不需要时立刻摘掉关注位。
 static void refresh_write_interest(Connection &conn) {
     bool want = conn.tls_want_write ||
-                conn.outbox_bytes.load(std::memory_order_relaxed) > 0;
+                (conn.outbox_bytes.load(std::memory_order_relaxed) > 0 && !conn.tls_want_read);
     if (conn.write_interest == want) return;
     struct epoll_event ev;
     ev.events = EPOLLIN | (want ? EPOLLOUT : 0);
@@ -218,6 +222,87 @@ static void flush_pending_writes() {
         }
         refresh_write_interest(*conn);
     }
+}
+
+// 主线程专用：读空一个连接当前可读的数据，按行切包分发给线程池。
+// 明文走 recv，TLS 走 SSL_read；两者都在非阻塞 fd 上循环到"没数据了"为止，
+// 因为 TLS 可能已经攒了多批解密数据而 socket 上没有新事件（SSL_pending）。
+// 返回 false 表示连接已经被清理，调用方必须立刻停手。
+static bool read_and_dispatch(int fd, const std::shared_ptr<Connection> &conn,
+                              ThreadPool &pool, SerializedExecutor &executor) {
+    char buffer[BUFFER_SIZE];
+    const size_t MAX_BYTES_PER_WAKEUP = 256 * 1024;   // 防止单个狂发的连接一直占着主循环
+    size_t total = 0;
+
+    while (total < MAX_BYTES_PER_WAKEUP) {
+        ssize_t n = 0;
+
+        if (!conn->ssl) {
+            n = ::recv(fd, buffer, sizeof(buffer) - 1, 0);
+            if (n < 0) {
+                if (errno == EINTR) continue;
+                if (errno == EAGAIN || errno == EWOULDBLOCK) break;
+                printf("fd=%d 读错误：%s\n", fd, strerror(errno));
+                cleanup_connection(fd);
+                return false;
+            }
+            if (n == 0) {
+                printf("fd=%d 对端关闭连接\n", fd);
+                cleanup_connection(fd);
+                return false;
+            }
+        } else {
+            bool want_write = false;
+            std::string read_err;
+            // 这次读本身就是"可读到了"的回应：写侧等可读的标记可以清了
+            conn->tls_want_read = false;
+            TlsIoResult r = tls_read(conn->ssl, buffer, sizeof(buffer) - 1, n, want_write, read_err);
+            if (r == TlsIoResult::RETRY) {
+                conn->tls_want_write = want_write;   // 极少数情况 SSL_read 要先写（重协商等）
+                break;
+            }
+            if (r == TlsIoResult::CLOSED) {
+                printf("fd=%d 对端关闭 TLS 连接\n", fd);
+                cleanup_connection(fd);
+                return false;
+            }
+            if (r == TlsIoResult::ERROR) {
+                printf("fd=%d TLS 读错误：%s\n", fd, read_err.c_str());
+                cleanup_connection(fd);
+                return false;
+            }
+        }
+
+        total += static_cast<size_t>(n);
+        conn->recv_buffer.append(buffer, static_cast<size_t>(n));
+        conn->last_ping = time(NULL);
+
+        size_t pos;
+        while ((pos = conn->recv_buffer.find('\n')) != std::string::npos) {
+            std::string line = conn->recv_buffer.substr(0, pos);
+            conn->recv_buffer.erase(0, pos + 1);
+            std::cout << "[收包调试] 当前解析出的原始数据: " << line << std::endl;
+            try {
+                json j = json::parse(line);
+                // P0：uid 在共享锁内读取快照（worker 认证时会写 conn.uid）
+                int uid;
+                {
+                    std::shared_lock<std::shared_mutex> map_lock(conn_map_mtx);
+                    auto it2 = fd_to_connections.find(fd);
+                    uid = (it2 != fd_to_connections.end() && it2->second) ? it2->second->uid : -1;
+                }
+                if (uid == -1) {
+                    pool.enqueue(handle_packet, fd, j);
+                } else {
+                    executor.submit(uid, handle_packet, fd, j);
+                }
+            } catch (const std::exception &e) {
+                std::cerr << "JSON 解析错误: " << e.what() << std::endl;
+                sys_event_fd(fd, errc::FORMAT_INVALID, "数据格式错误");
+            }
+        }
+    }
+    return true;
 }
 
 int main() {
@@ -416,67 +501,38 @@ int main() {
                 TlsResult tr = tls_handshake_step(conn->ssl, want_write, tls_err);
                 if (tr == TlsResult::ESTABLISHED) {
                     printf("TLS 握手完成 fd=%d：%s\n", fd, tls_desc(conn->ssl).c_str());
-                    // 阶段 2 的临时行为：还没有 SSL_read，握手通了先断开；
-                    // 阶段 3 改成置 READY 继续跑业务
-                    cleanup_connection(fd);
+                    conn->tls_state = TlsState::READY;
+                    conn->tls_want_write = false;
+                    // 不 continue：这次事件里可能已经带着应用数据（TLS1.3 常见），
+                    // 接着走下面的读写路径，SSL_read 会把它们取出来
                 } else if (tr == TlsResult::WANT) {
                     conn->tls_want_write = want_write;
                     refresh_write_interest(*conn);
+                    continue;
                 } else {
                     printf("TLS 握手失败 fd=%d：%s\n", fd, tls_err.c_str());
                     cleanup_connection(fd);
+                    continue;
                 }
-                continue;
             }
 
-            // 可写事件：说明之前 EAGAIN 的积压现在能继续写了
+            // 可写事件：说明之前 EAGAIN 的积压现在能继续写了；
+            // 也可能是 SSL_read 之前返回 WANT_WRITE，需要重试一次读
             if (events[i].events & EPOLLOUT) {
+                bool retry_read = (conn->tls_state == TlsState::READY && conn->tls_want_write);
+                conn->tls_want_write = false;   // 可写已到，重试后才能知道还需不需要
                 FlushResult r = flush_outbox(fd);
                 if (r == FlushResult::ERROR) {
                     cleanup_connection(fd);
                     continue;
                 }
+                if (retry_read && !read_and_dispatch(fd, conn, pool, executor)) continue;
                 refresh_write_interest(*conn);
             }
             if (!(events[i].events & EPOLLIN)) continue;
 
-            char buffer[BUFFER_SIZE];
-            int bytes = recv(fd, buffer, sizeof(buffer) - 1, 0);
-            if (bytes <= 0) {
-                printf("fd=%d 断开连接\n", fd);
-                cleanup_connection(fd);
-                continue;
-            }
-
-            buffer[bytes] = '\0';
-            conn->recv_buffer.append(buffer, bytes);
-            conn->last_ping = time(NULL);
-
-            size_t pos;
-            bool conn_closed = false;
-            while (!conn_closed && (pos = conn->recv_buffer.find('\n')) != std::string::npos) {
-                std::string line = conn->recv_buffer.substr(0, pos);
-                conn->recv_buffer.erase(0, pos + 1);
-                std::cout << "[收包调试] 当前解析出的原始数据: " << line << std::endl;
-                try {
-                    json j = json::parse(line);
-                    // P0：uid 在共享锁内读取快照（worker 认证时会写 conn.uid）
-                    int uid;
-                    {
-                        std::shared_lock<std::shared_mutex> map_lock(conn_map_mtx);
-                        auto it2 = fd_to_connections.find(fd);
-                        uid = (it2 != fd_to_connections.end() && it2->second) ? it2->second->uid : -1;
-                    }
-                    if (uid == -1) {
-                        pool.enqueue(handle_packet, fd, j);
-                    } else {
-                        executor.submit(uid, handle_packet, fd, j);
-                    }
-                } catch (const std::exception &e) {
-                    std::cerr << "JSON 解析错误: " << e.what() << std::endl;
-                    sys_event_fd(fd, errc::FORMAT_INVALID, "数据格式错误");
-                }
-            }
+            if (!read_and_dispatch(fd, conn, pool, executor)) continue;
+            refresh_write_interest(*conn);
         }
     }
 
