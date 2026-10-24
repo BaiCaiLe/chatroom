@@ -37,13 +37,14 @@ void set_nonblocking(int fd) {
     }
 }
 
-// 两个监听口：8009 明文（过渡期保留，stunnel 和冒烟脚本还在用）、9443 原生 TLS
+// 两个监听口：9443 原生 TLS（正常入口）、8009 明文只绑本机
+// （给冒烟脚本和 stunnel 回连用，不对局域网暴露明文）
 static const int PLAIN_PORT = 8009;
 static const int TLS_PORT   = 9443;
 static int plain_listen_fd = -1;
 static int tls_listen_fd = -1;
 
-static int make_listener(int port) {
+static int make_listener(int port, const char *bind_addr) {
     int fd = socket(AF_INET, SOCK_STREAM, 0);
     handle_error(fd, "socket");
 
@@ -54,7 +55,7 @@ static int make_listener(int port) {
     memset(&addr, 0, sizeof(addr));
     addr.sin_family = AF_INET;
     addr.sin_port = htons(port);
-    addr.sin_addr.s_addr = INADDR_ANY;
+    addr.sin_addr.s_addr = inet_addr(bind_addr);
 
     handle_error(bind(fd, (struct sockaddr*)&addr, sizeof(addr)), "bind");
     handle_error(listen(fd, 5), "listen");
@@ -333,10 +334,10 @@ int main() {
         return -1;
     }
 
-    plain_listen_fd = make_listener(PLAIN_PORT);
-    tls_listen_fd = make_listener(TLS_PORT);
+    plain_listen_fd = make_listener(PLAIN_PORT, "127.0.0.1");
+    tls_listen_fd = make_listener(TLS_PORT, "0.0.0.0");
 
-    printf("聊天室服务器启动：明文 %d / TLS %d，等待连接...\n", PLAIN_PORT, TLS_PORT);
+    printf("聊天室服务器启动：明文 %d（仅本机）/ TLS %d，等待连接...\n", PLAIN_PORT, TLS_PORT);
     ThreadPool pool(4);
     SerializedExecutor executor(pool);
 
