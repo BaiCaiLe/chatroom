@@ -1,6 +1,7 @@
 #include "database_manager.h"
 #include "globals.h"
 #include <cstdlib>
+#include <chrono>
 
 DatabaseHandler& DatabaseHandler::getInstance() {
     static DatabaseHandler instance;
@@ -926,6 +927,21 @@ int DatabaseHandler::getUserCurrentRoom(int uid) {
 }
 sql::Connection* DatabaseHandler::getThreadLocalConnection() {
     thread_local std::unique_ptr<sql::Connection> conn;
+    thread_local std::chrono::steady_clock::time_point last_used{};
+
+    const auto now = std::chrono::steady_clock::now();
+    // MySQL 按 wait_timeout 掐掉空闲连接；闲置后用 SELECT 1 探活，死了就重建
+    if (conn && now - last_used > std::chrono::seconds(30)) {
+        try {
+            std::unique_ptr<sql::Statement> stmt(conn->createStatement());
+            stmt->execute("SELECT 1");
+        } catch (const sql::SQLException& e) {
+            std::cerr << "[Database] 空闲连接已失效，重连: " << e.what() << std::endl;
+            conn.reset();
+        }
+    }
+    last_used = now;
+
     if (!conn) {
         try {
             sql::mysql::MySQL_Driver* driver = sql::mysql::get_mysql_driver_instance();
