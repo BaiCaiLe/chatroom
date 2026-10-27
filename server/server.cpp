@@ -515,30 +515,27 @@ static void flush_pending_writes() {
     }
 }
 
-// ============================================================================
 // read_and_dispatch —— 读空一条连接，按行切包，交给线程池
-// ============================================================================
 // 只由主线程调用。返回值是一个约定：
 //   true  —— 连接还活着，调用方可以继续对它做别的事（比如刷新 EPOLLOUT）
 //   false —— 这条连接已经在函数内部被 cleanup_connection 清理掉了，
-//            调用方**必须立刻停手**，不能再碰 conn，也不能再让它触发事件
-// （因为 fd 可能已经被关掉、甚至被复用，继续操作就是踩别人的内存/连接。）
-//
-// 为什么是"循环读到没有为止"：
+//            调用方必须立刻停手，不能再碰 conn，也不能再让它触发事件
+// 因为 fd 可能已经被关掉、甚至被复用，继续操作就是踩别人的内存/连接
+
+// 循环读到没有为止：
 //   水平触发下，一次事件只保证"至少有一个字节可读"，不保证一次 recv 就能读干净。
-//   而且对 TLS 来说，OpenSSL 解密是**按整条记录**来的：一条 4KB 的 TLS 记录
+//   而且对 TLS 来说，OpenSSL 解密是按整条记录的：一条 4KB 的 TLS 记录
 //   解密后，SSL_read 完全可能只还给你 1023 字节（缓冲区装不下），剩下 3KB
 //   停在 OpenSSL 自己的内部缓冲区里（SSL_pending() > 0），
 //   这时候内核 socket 缓冲区已经是空的 —— epoll 不会再报 EPOLLIN。
 //   如果每次事件只读一次，这几 KB 就会"卡"在 OpenSSL 里，直到客户端再发新数据
 //   才被顺带读出来 —— 表现就是消息延迟、甚至像丢了一样。
-//   所以必须一直读到 EAGAIN / WANT_READ 为止：那才说明"内核和 OpenSSL 都空了"。
-//
-// 为什么一次最多读 256KB（MAX_BYTES_PER_WAKEUP）：
-//   防止某条狂发数据的连接把主循环死死占住 —— 如果不设上限，一个不停塞数据的
-//   客户端可以让这个 while 永远转下去，其他所有连接都得不到服务（饿死）。
+//   所以必须一直读到 EAGAIN / WANT_READ 为止：那才说明内核和 OpenSSL 都空了
+
+//   为防止某条狂发数据的连接把主循环死死占住 ，每次读一定量数据（256*1024）
+//   如果不设上限，客户端恶意发送大量数据会卡死
 //   读够 256KB 就先让出来，因为水平触发，剩下的数据下一轮 epoll_wait 还会再报，
-//   轮转几圈就都读完了 —— 用"公平"换来整体不被单条连接拖垮。
+//   轮转几圈就都读完了 —— 用公平换来整体不被单条连接拖垮。
 static bool read_and_dispatch(int fd, const std::shared_ptr<Connection> &conn,
                               ThreadPool &pool, SerializedExecutor &executor) {
     char buffer[BUFFER_SIZE];   // 每次从内核/OpenSSL 读到栈上的中转站（BUFFER_SIZE = 1024）
@@ -549,9 +546,9 @@ static bool read_and_dispatch(int fd, const std::shared_ptr<Connection> &conn,
         ssize_t n = 0;
 
         if (!conn->ssl) {
-            // ---- 明文连接（8009 口）：普通 recv ----
-            // 长度传 sizeof(buffer) - 1：留一个字节给 '\0'。其实本项目用不上
-            // （追加是按长度来的，不靠 NUL 结尾），照经典写法留的，无害。
+            // 明文连接（8009 口）：普通 recv 
+            // 长度传 sizeof(buffer) - 1：留一个字节给 '\0'
+            // 本项目实际无用，因为按照长度追加，此为经典写法，无害，暂时保留
             n = ::recv(fd, buffer, sizeof(buffer) - 1, 0);
             if (n < 0) {
                 if (errno == EINTR) continue;      // 被信号打断：不是错误，重读一次
@@ -561,19 +558,19 @@ static bool read_and_dispatch(int fd, const std::shared_ptr<Connection> &conn,
                 return false;                      // 连接已清理，调用方必须停手
             }
             if (n == 0) {
-                // recv 返回 0 = 对端发了 FIN（正常关闭）。这里不区分"优雅退出"和
-                // "异常断开"，统一按断开处理，该保存的房间位置照常保存。
+                // recv 返回 0 = 对端发了 FIN（正常关闭）
+                // 这里不区分不区分是否优雅退出，统一按断开处理，该保存的房间位置照常保存
                 printf("fd=%d 对端关闭连接\n", fd);
                 cleanup_connection(fd);
                 return false;
             }
         } else {
-            // ---- TLS 连接（9443 口）：走 SSL_read ----
+            //TLS 连接（9443 口）：走 SSL_read
             bool want_write = false;
             std::string read_err;
-            // 这次读本身就是"可读到了"的回应：写侧等可读的标记可以清了。
-            // （tls_want_read 是 SSL_write 之前留下的"我要先读才能继续写"，
-            //   既然现在真的读到了，就该让它失效，否则 EPOLLOUT 会一直被压着不挂。）
+            // 这次读本身就是可读到了的回应：写侧等可读的标记可以清了。
+            // tls_want_read 是 SSL_write 之前留下的我要先读才能继续写，
+            // 既然现在真的读到了，就该让它失效，否则 EPOLLOUT 会一直被压着不挂
             conn->tls_want_read = false;
             TlsIoResult r = tls_read(conn->ssl, buffer, sizeof(buffer) - 1, n, want_write, read_err);
             if (r == TlsIoResult::RETRY) {
@@ -615,39 +612,35 @@ static bool read_and_dispatch(int fd, const std::shared_ptr<Connection> &conn,
             return false;
         }
 
-        // 收到任何**入站数据**都算心跳（不只是 "ping" 命令）：发消息、进房间、
+        // 收到任何入站数据都算心跳（不只是ping命令）：发消息、进房间、
         // 点任何按钮都会顺带续命，只有真正"什么都不干"的客户端才需要靠 ping 保活。
         conn->last_ping = time(NULL);
 
-        // ---- 按行切包 ----
-        // TCP 是字节流，没有"消息边界"这个概念：一次 recv 可能只有半条消息，
-        // 也可能正好三条消息粘在一起。本项目的协议是 NDJSON：
+        //按行切包
+        // TCP 是字节流，没有"消息边界"这个概念
+        // 本项目的协议是 NDJSON：
         //   每条消息是一行紧凑 JSON，以 '\n' 结尾；消息内部的换行会被转义成 \n，
         //   所以一行之内绝不会出现裸换行 —— 按 '\n' 切永远安全。
-        // 因此做法是：把读到的字节全部追加进 recv_buffer，然后一个个地找 '\n'，
+        // 把读到的字节全部追加进 recv_buffer，然后一个个地找 '\n'，
         // 找到一条就切走一条；最后剩下没有 '\n' 的尾巴留在缓冲区里，
-        // 等下批数据到了再拼起来 —— 这就是"粘包/半包"的标准处理方式。
+        // 等下批数据到了再拼起来 
         size_t pos;
         while ((pos = conn->recv_buffer.find('\n')) != std::string::npos) {
             std::string line = conn->recv_buffer.substr(0, pos);   // [0, pos) 这一行
-            conn->recv_buffer.erase(0, pos + 1);                    // 连同 '\n' 一起从缓冲区删掉
-            // 调试输出：把这行原始 JSON 打出来。
-            // 注意它会把登录包里的明文密码也打进日志 —— 这是本地调试版故意留的，
-            // 公网部署用的那份副本里已经删掉了。
+            conn->recv_buffer.erase(0, pos + 1);// 连同 '\n' 一起从缓冲区删掉
+            // 测试版保留收包调试，公网版本已经删除
             std::cout << "[收包调试] 当前解析出的原始数据: " << line << std::endl;
             try {
                 json j = json::parse(line);
-
-                // 取"这条连接当前是否已认证"的快照（uid == -1 表示还没登录）。
-                // 为什么要持共享锁重新查一次表，而不是直接用参数 conn：
+                // 取"这条连接当前是否已认证"的快照（uid == -1 表示还没登录）
                 // 认证是 worker 在 conn_map_mtx 独占锁里写 conn->uid 的，
-                // 这里用共享锁读表，才和那次写互斥，读到的不会是一个写了一半的值。
-                // 但要知道这只是一个**快照**：刚发完登录包立刻又发下一条命令的客户端，
+                // 这里用共享锁读表，和那次写互斥，读到的不会是一个写了一半的值。
+                // 这只是一个快照：刚发完登录包立刻又发下一条命令的客户端，
                 // uid 可能还是 -1（登录任务还在 worker 手里排队），
-                // 于是第二条命令会被当成"未认证"发给线程池 —— 所以协议上要求
+                // 于是第二条命令会被当成"未认证"发给线程池，所以协议上要求
                 // 客户端必须等登录应答回来之后再发别的命令。
                 int uid;
-                uint64_t conn_id = 0;   // 连接代次：任务执行前用它确认这个 fd 号没被复用
+                uint64_t conn_id = 0;// 连接代次：任务执行前用它确认这个 fd 号没被复用
                 {
                     std::shared_lock<std::shared_mutex> map_lock(conn_map_mtx);
                     auto it2 = fd_to_connections.find(fd);
@@ -657,9 +650,7 @@ static bool read_and_dispatch(int fd, const std::shared_ptr<Connection> &conn,
 
                 if (uid == -1) {
                     // 未认证（登录/注册阶段）：直接丢进线程池。
-                    // 此时还没有 uid，也无所谓"顺序"，随便哪个 worker 跑都行。
-                    // 注意参数是按值传的：std::bind 会把 j 拷一份放进任务里，
-                    // 所以这里的局部变量 j 随后被销毁也没关系。
+                    //无uid，不涉及顺序串行。局部变量j为值传递，销毁也没关系。
                     pool.enqueue(handle_packet, fd, conn_id, j);
                 } else {
                     // 已认证：交给"按用户串行"的调度器，同一个 uid 的消息
@@ -667,17 +658,15 @@ static bool read_and_dispatch(int fd, const std::shared_ptr<Connection> &conn,
                     // 顺序一乱结果就没法看了）。不同用户之间仍然并行。
                     executor.submit(uid, handle_packet, fd, conn_id, j);
                 }
-                // 关于"任务里带的是 fd 这个数字"这件事：
                 // 从入队到真正执行之间，这条连接可能已经断开、fd 被 close，
-                // 之后被内核复用给一条新连接 —— 迟到的任务就会作用到陌生人身上。
+                // 之后被内核复用给一条新连接，迟到的任务就会作用到陌生人身上。
                 // 所以把连接代次 conn_id 也一起带进任务：handle_packet 开头会核对
                 // "这个 fd 号上还是不是当初那条连接"，不是就直接丢弃整条任务。
                 // （残留：核对与随后查表之间仍有微秒级缝隙；要彻底封死得把连接对象
-                //   本身传进任务，属于更大的改造。）
+                //   本身传进任务，属于更大的改造。目前影响仍然不大）
             } catch (const std::exception &e) {
-                // JSON 解析失败（格式错、二进制垃圾、超长……）。
-                // 只回一个格式错误事件，然后继续处理后面的行 —— **不**断开连接：
-                // 客户端可能只是某个版本发错了一个包，没必要整条连接都作废。
+                // JSON 解析失败
+                // 只回一个格式错误事件，然后继续处理后面的行，不断开连接：
                 // sys_event_fd 内部是 post_to_fd：消息进 outbox + 唤醒主线程去发。
                 std::cerr << "JSON 解析错误: " << e.what() << std::endl;
                 sys_event_fd(fd, errc::FORMAT_INVALID, "数据格式错误");
@@ -687,21 +676,19 @@ static bool read_and_dispatch(int fd, const std::shared_ptr<Connection> &conn,
     return true;   // 连接仍然健康（可能还有没读完的数据被 256KB 上限截住了，下一轮接着读）
 }
 
-// ============================================================================
 // main —— 启动流程 + 主循环 + 收尾
-// ============================================================================
 // 结构分三段：
-//   ① 启动：装信号 → 连数据库 → 加载证书 → 建监听口 → 起线程池 → 建 epoll
+//   1 启动：装信号 → 连数据库 → 加载证书 → 建监听口 → 起线程池 → 建 epoll
 //            → 把"信号管道 / eventfd / 两个监听口"都注册进 epoll → 初始化命令表
-//   ② 主循环：while (!shutdown_requested) —— 排空关闭队列 → epoll_wait
+//   2 主循环：while (!shutdown_requested) —— 排空关闭队列 → epoll_wait
 //            → 心跳扫描 → 逐个处理就绪事件
-//   ③ 收尾：等在途任务结束 → 保存用户状态 → 关 fd → return
-// 注意 ③ 的顺序：executor.shutdown() 必须在 save_users() 之前，
+//   3 收尾：等在途任务结束 → 保存用户状态 → 关 fd → return
+// executor.shutdown() 必须在 save_users() 之前，
 // 否则数据库还在被 worker 写、主线程又写一遍，两张嘴改同一行。
 int main() {
-    // ---- 第一步：接管信号 ----
+    // 第一步：接管信号
     // SIGINT（Ctrl+C）和 SIGTERM（kill / systemctl stop）交给 signal_handler，
-    // 它只往自管道写一个字节 'x'，真正退出由主循环来做（原理见文件上部那一大段）。
+    // 它只往自管道写一个字节 'x'，真正退出由主循环来做。
     // 这两个信号必须要在建管道之前就装好也无妨：管道没建好时处理函数会直接忽略信号，
     // 也就是说启动的极早期按 Ctrl+C 可能不生效，属于可接受的边角。
     signal(SIGINT, signal_handler);
@@ -716,7 +703,7 @@ int main() {
     // 代码里照常"记日志 + 关这条连接"即可。
     signal(SIGPIPE, SIG_IGN);
 
-    // ---- 第二步：连数据库 ----
+    // 第二步：连数据库 
     // 连接参数全部从环境变量读（CHATROOM_DB_HOST / PORT / USER / PASSWORD / NAME），
     // 这样密码不会出现在源码和命令行里（ps 也看不到）。
     // 数据库连不上就没有任何业务可做，直接启动失败、退出。
@@ -732,7 +719,7 @@ int main() {
     struct sockaddr_in client_addr;
     socklen_t client_len = sizeof(client_addr);
 
-    // ---- 第三步：找证书 ----
+    // 第三步：找证书
     // 路径允许用环境变量覆盖（CHATROOM_CERT / CHATROOM_KEY），
     // 默认在 ~/chatroom/deploy/certs 下。证书和私钥都不进仓库
     // （deploy/certs 在 .gitignore 里），线上由 Let's Encrypt 续期后放到这个位置。
@@ -743,17 +730,16 @@ int main() {
     std::string cert_path = cert_env ? cert_env : cert_base + "/chatroom.crt";
     std::string key_path = key_env ? key_env : cert_base + "/chatroom.key";
 
-    // 建 SSL_CTX（进程内只建一次，之后所有连接共享它）。放在起 worker 之前做，
-    // 理由很简单：这一步是纯粹的初始化，单线程跑完最省心；之后再共享就是只读的。
-    // 证书或私钥有问题（不存在、过期、不匹配）就启动失败 —— 与其带病上线，
-    // 不如在这里就报清楚。
+    // 建 SSL_CTX（进程内只建一次，之后所有连接共享它）
+    // 放在起 worker 之前做，单线程初始化，此后共享就是只读的。
+    // 证书或私钥有问题（不存在、过期、不匹配）就启动失败
     std::string tls_err;
     if (!tls_init(cert_path, key_path, tls_err)) {
         std::cerr << "TLS 初始化失败：" << tls_err << std::endl;
         return -1;
     }
 
-    // ---- 第四步：建两个监听口 ----
+    // 第四步：建两个监听口
     // 明文口只绑 127.0.0.1：本机冒烟脚本、stunnel 之类本地工具用；
     // TLS 口绑 0.0.0.0：公网客户端用。
     plain_listen_fd = make_listener(PLAIN_PORT, "127.0.0.1");
@@ -761,23 +747,21 @@ int main() {
 
     printf("聊天室服务器启动：明文 %d（仅本机）/ TLS %d，等待连接...\n", PLAIN_PORT, TLS_PORT);
 
-    // ---- 第五步：起线程池和调度器 ----
+    // 第五步：起线程池和调度器
     // pool 里 4 个 worker 线程，创建后立刻进入条件变量等待，有任务才醒。
-    // executor 是在 pool 之上加的一层"按 uid 串行"的调度器（见 serialized_executor.h）。
-    //
-    // 这两个是 main 的**局部变量**，析构顺序是声明的逆序：
-    //   executor 先析构 → 然后才是 pool。
+    // executor 是在 pool 之上加的一层"按 uid 串行"的调度器
+    // 这两个是 main 的局部变量，析构顺序是声明的逆序：
+    //   executor 先析构，然后才是 pool。
     // 这个顺序是必须的：executor 里存着 ThreadPool& 的引用，而且它析构时/
     // 等在途任务时可能还要往 pool 里投任务，所以 pool 必须活到最后。
     ThreadPool pool(4);
     SerializedExecutor executor(pool);
 
-    // ---- 第六步：建 epoll 实例 ----
-    // epoll_create 的参数从 Linux 2.6.8 起就被忽略了，只要传个 > 0 的数就行。
+    // 第六步：建 epoll 实例
     epoll_fd = epoll_create(1);
     handle_error(epoll_fd, "epoll_create");
 
-    // 把两个监听口注册进 epoll：它们"可读"的含义是"accept 队列里有新连接"。
+    // 把两个监听口注册进 epoll：它们"可读"的含义是accept 队列里有新连接。
     // data.fd 存的是 fd 本身，callback 时靠它区分是谁出事了。
     struct epoll_event ev;
     ev.events = EPOLLIN;
@@ -788,10 +772,10 @@ int main() {
     ev.data.fd = tls_listen_fd;
     handle_error(epoll_ctl(epoll_fd, EPOLL_CTL_ADD, tls_listen_fd, &ev), "epoll_ctl ADD tls listener");
 
-    // ---- 第七步：建自管道并注册读端 ----
-    // 这就是 signal_handler 里那个 "x" 的去处：信号 → 处理函数写一个字节 →
+    // 第七步：建自管道并注册读端
+    // signal_handler 里那个 "x" 的去处：信号 → 处理函数写一个字节 →
     // 读端可读 → epoll_wait 立刻返回 → 主循环知道该退出了。
-    // 两端都设非阻塞（原因见 signal_handler 上方的说明）：
+    // 两端都设非阻塞
     // 写端不阻塞是为了信号处理函数永远不卡；读端不阻塞是为了 while(read) 能读空收手。
     handle_error(pipe(sig_pipe), "pipe");
     set_nonblocking(sig_pipe[0]);
@@ -800,23 +784,23 @@ int main() {
     ev.data.fd = sig_pipe[0];
     handle_error(epoll_ctl(epoll_fd, EPOLL_CTL_ADD, sig_pipe[0], &ev), "epoll_ctl ADD sig_pipe");
 
-    // ---- 第八步：建 eventfd（worker → 主线程的发送唤醒通道）----
+    // 第八步：建 eventfd（worker → 主线程的发送唤醒通道）
     // eventfd 是内核里的一个 64 位计数器，围绕它可以做 write/read：
-    //   write 一个 1 → 计数器 += 1，fd 变成可读；
-    //   read 一次   → 把当前计数取走并清零，fd 变回不可读。
+    //   write 一个 1  计数器 += 1，fd 变成可读；
+    //   read 一次   把当前计数取走并清零，fd 变回不可读。
     // 比 pipe 更省资源（只有一个 fd、没有缓冲区），而且天然带"合并"效果：
     // 多个 worker 连着写了 100 次，主线程读一次就把状态全收下，只处理一轮。
     //   EFD_NONBLOCK —— 计数为 0 时 read 返回 EAGAIN 而不是阻塞（while(read) 才收得住）
     //   EFD_CLOEXEC  —— 进程 exec 新程序时不把这个 fd 继承过去
     // 注意 send_wakeup_fd 是全局变量（定义在 globals.cpp），初值 -1，
-    // 因为 net_send.cpp 的 wake_reactor 需要判断"这个通道建好没有"。
+    // 因为 net_send.cpp 的 wake_reactor 需要判断这个通道建好没有。
     send_wakeup_fd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
     handle_error(send_wakeup_fd, "eventfd");
     ev.events = EPOLLIN;
     ev.data.fd = send_wakeup_fd;
     handle_error(epoll_ctl(epoll_fd, EPOLL_CTL_ADD, send_wakeup_fd, &ev), "epoll_ctl ADD eventfd");
-
-    // ---- 第九步：初始化命令表和大厅 ----
+    //业务逻辑开启
+    // 第九步：初始化命令表和大厅
     // init_commands() 把命令名（login / register / speak / join……）绑定到处理函数，
     // 必须在处理第一个数据包之前完成。
     init_commands();
@@ -831,20 +815,18 @@ int main() {
     struct epoll_event events[MAX_EVENTS];
 
     // 主循环的开关：只有"收到退出信号"这一种情况会让它变 true。
+    //开始管理连接，并转交给业务层
     bool shutdown_requested = false;
     while (!shutdown_requested) {
-        // ==================== 主循环第 1 步：排空关闭队列 ====================
         // worker 想让某条连接断开时，只能往 closed_fds 里塞一个 fd 号
         // （push_to_close_queue），真正 close 在这里由主线程做。
-        // 为什么放在每轮循环的最开头：这样"上一轮登记要关的连接"会在阻塞进
+        // 放在每轮循环的最开头，这样上一轮登记要关的连接会在阻塞进
         // epoll_wait 之前先被处理掉，不会出现"fd 已经该关了，却还在等事件"的空窗。
-        //
+        
         // 生产端（push_to_close_queue）持 close_mtx 入队，
-        // 消费端也必须持同一把锁出队 —— std::queue 本身不是线程安全的，
-        // 一边 push 一边 front/pop 就是数据竞争（TSan 当时就报在这里）。
-        // 锁里只"取出一个 fd"就放锁，真正的清理在锁外做：
-        // cleanup_connection 里有数据库调用、可能阻塞，不能把生产端堵住，
-        // 而且它会去拿 conn_map 独占锁，和 close_mtx 混在一起会让锁的层级变乱。
+        // 消费端也必须持同一把锁出队（队列不线程安全）
+        // 锁只负责拿fd，清理在锁外进行
+        //开始清理fd
         while (true) {
             int close_fd = -1;
             {
@@ -854,9 +836,8 @@ int main() {
                 closed_fds.pop();
             }
             // 队列里可能有同一个 fd 的好几条记录（多个 worker 各自判定要关它）。
-            // 第一条记录已经把连接清理掉、fd 也 close 了；后面的记录如果照做，
-            // 那个 fd 号可能已经被内核复用给了新连接 —— 再清理一次就是误杀。
-            // 所以只认"表里还在、而且确实标了 pending_close"的，其余一律丢弃。
+            // 第一条记录已经关闭fd，若后面的记录如果照做，会清理复用的fd
+            // 为防止误杀，看是否有pending_close标记，若无则丢弃
             bool still_closing = false;
             {
                 std::shared_lock<std::shared_mutex> map_lock(conn_map_mtx);
@@ -867,13 +848,13 @@ int main() {
             if (still_closing) cleanup_connection(close_fd);
         }
 
-        // ==================== 主循环第 2 步：等事件 ====================
+        //主循环第 2 步：等事件
         // 最多等 1000 毫秒。这个超时值顺便兼当"心跳节拍器"：
         // 就算完全没有任何事件，主循环每秒也会醒一次去检查心跳。
         // 正常情况下 eventfd / 自管道会立刻把它叫醒，1 秒只是兜底的节奏。
         int nfds = epoll_wait(epoll_fd, events, MAX_EVENTS, 1000);
         if (nfds < 0) {
-            // EINTR：被信号打断。注意 epoll_wait 是少数几个"设了 SA_RESTART
+            // EINTR：被信号打断。epoll_wait 是少数几个"设了 SA_RESTART
             // 也不会自动重启"的调用，所以收到 SIGINT/SIGTERM 时它会直接返回 EINTR。
             // 这不是错误 —— 自管道里已经有那个 'x' 了，continue 之后下一轮
             // epoll_wait 会立刻因为管道可读而返回，然后走退出流程。
@@ -882,11 +863,10 @@ int main() {
             break;   // 真的出错了：跳出循环，走下面的有序收尾
         }
 
-        // ==================== 主循环第 3 步：心跳超时扫描 ====================
+        // 主循环第 3 步：心跳超时扫描
         // 先在共享锁里收集"超时的 fd 名单"，放锁之后再逐个清理。
-        // 为什么不能边遍历边清理：遍历时手里是 conn_map 的**共享锁**，
-        // 而 cleanup_connection 要拿**独占锁**，同一线程共享锁未释放又去要独占锁，
-        // 就是自己等自己 —— 直接死锁（shared_mutex 不支持把读锁升级成写锁）。
+        // 遍历时手里是 conn_map 的共享锁，cleanup_connection 要拿独占锁
+        // 同一线程共享锁未释放又去要独占锁会导致自己等自己，直接死锁
         time_t now = time(NULL);
         std::vector<int> timeout_fds;
         {
@@ -895,18 +875,14 @@ int main() {
                 if (!pair.second) continue;
                 Connection &conn = *pair.second;
                 // 已认证：超过 AUTH_IDLE_TIMEOUT_SEC（90 秒）没有任何入站数据就判死。
-                // 客户端（ClientCore::startHeartbeat）每 30 秒发一次 ping 保活，
-                // 业务操作也会顺带续命，[90 = 3 倍客户端间隔] 给了足够余量：
-                // 网络抖动或定时器偏晚、丢一两次 ping 都不会误杀活人。
-                // （time() 只精确到秒、这里又是严格的 >，实际阈值落在 90~91 秒之间，
-                //   对着 90 秒的余量来说这点误差无关紧要。）
+                // 客户端（ClientCore::startHeartbeat）每 30 秒发一次 ping 保活
+                //且业务也会更新。服务器留了三倍余量，减少误杀
                 if (conn.uid != -1 && (now - conn.last_ping) > AUTH_IDLE_TIMEOUT_SEC) {
                     timeout_fds.push_back(pair.first);
                 } else if (conn.uid == -1 && (now - conn.connected_at) > UNAUTH_TIMEOUT_SEC) {
-                    // 未认证：从接入那一刻起算 10 秒，而且**不随收包续命**。
+                    // 未认证：从接入那一刻起算 10 秒，而且不随收包续命，防止占用名额
                     // 覆盖两类连接：连上了却不登录的（扫描器、写错的客户端），
-                    // 以及 TLS 握手走到一半就卡住的。它们 uid 还是 -1，
-                    // 没有心跳可用；不给个硬期限，就能一直占着 100 个名额中的一个。
+                    // 以及 TLS 握手走到一半就卡住的。它们 uid 还是 -1
                     timeout_fds.push_back(pair.first);
                 }
             }
@@ -919,57 +895,47 @@ int main() {
             cleanup_connection(fd);
         }
 
-        // ==================== 主循环第 4 步：逐个处理就绪事件 ====================
+        // 主循环第 4 步：逐个处理就绪事件
         // events[i].data.fd 就是我们注册时塞进去的那个 fd，靠它判断"是谁出事了"。
         for (int i = 0; i < nfds; ++i) {
             int fd = events[i].data.fd;
 
-            // ---------- 情况 A：自管道可读 = 收到了退出信号 ----------
+            //情况 A：自管道可读 = 收到了退出信号
             if (fd == sig_pipe[0]) {
-                // 先把管道里的字节读干净。水平触发下，读不干净它就一直"可读"，
-                // 不过马上就要退出了，其实无所谓 —— 读一下是为了让日志干净、
-                // 也顺便确认信号确实到了。
+                // 先把管道里的字节读干净。水平触发下，读不干净它就一直"可读"
                 char drain[64];
                 while (read(sig_pipe[0], drain, sizeof(drain)) > 0) {}
                 std::cout << "\n[系统] 收到退出信号，保存状态..." << std::endl;
                 shutdown_requested = true;
                 // break 跳出的是"事件遍历"，不是 while 主循环：
-                // 本轮剩下的就绪事件直接丢弃（反正要退出了），
-                // 循环条件 shutdown_requested 为真，下一轮就不再进主循环，
-                // 走到下面的有序收尾。注意本函数只做了"标记"，
-                // 所有真正的收尾动作都在循环外面按正常顺序做 —— 这正是
-                // 用自管道换来的好处：危险的工作不在信号上下文里做。
+                // 本轮剩下的就绪事件直接丢弃，下一轮就不再进主循环，
+                // 走到下面的有序收尾
                 break;
             }
 
-            // ---------- 情况 B：eventfd 可读 = worker 往某个 outbox 塞了消息 ----------
+            // 情况 B：eventfd 可读 = worker 往某个 outbox 塞了消息
             if (fd == send_wakeup_fd) {
                 // 把计数器读出来（顺便清零）。不读干净的话它一直报"可读"。
-                // 具体的计数值我们并不关心 —— 它只是"有新东西要发了"的信号，
-                // 真正的待发数据在各自的 outbox 里。
+                // 待发数据在各自的 outbox 里。
                 uint64_t cnt = 0;
                 while (read(send_wakeup_fd, &cnt, sizeof(cnt)) > 0) {}
                 // 然后统一扫一遍：把有积压的连接挨个写一遍。
-                //
-                // 这里的顺序不能反过来：必须"先读掉计数、再 flush"。
-                // 如果先 flush 再清计数，那在 flush 和清计数之间刚好有 worker
-                // 又塞了一条消息并写了计数 —— 这条消息要等下一次唤醒，
-                // 而计数刚刚被你清零了，等于把一个唤醒给吃掉了，
+                // 这里的顺序不能反过来：必须"先读掉计数、再 flush"
+                //若反过来，则会flush，worker入队，归零，丢失消息
                 // 这条消息就会一直躺在 outbox 里（主循环平时不会主动 flush）。
                 flush_pending_writes();
                 continue;
             }
 
-            // ---------- 情况 C：监听口可读 = 有新连接 ----------
+            // 情况 C：监听口可读 = 有新连接
             if (fd == plain_listen_fd || fd == tls_listen_fd) {
                 bool from_tls = (fd == tls_listen_fd);
                 // accept 从内核的 accept 队列里取出一个已建立连接的 socket。
                 // 新 fd 属于本进程，后面要为它建 Connection、进连接表、注册进 epoll。
                 int client_fd = accept(fd, (struct sockaddr*)&client_addr, &client_len);
                 if (client_fd < 0) {
-                    // 监听 fd 是非阻塞的：EAGAIN / EWOULDBLOCK 表示"报告可读的那个连接
-                    // 已经没得取了"，属于正常竞态，静默跳过即可。
-                    // EINTR 是被信号打断，同样不算错误。
+                    // 监听 fd 是非阻塞的
+                    // EINTR 是被信号打断，同样不算错误
                     // 其余（EMFILE 进程 fd 用光、ECONNABORTED 连接中途被断开……）才打日志。
                     if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
                         perror("accept");
@@ -977,17 +943,17 @@ int main() {
                     continue;
                 }
 
-                // 连接数上限（MAX_CLIENTS = 100）。
+                // 连接数上限（MAX_CLIENTS）
                 // 这里读 fd_to_connections.size() 不持锁是安全的：向这张表插入的
                 // 只有主线程自己（就是这里），worker 只读不改，而此刻主线程没有在改，
                 // 所以表的规模是稳定的，不存在"数据竞争"意义上的读。
                 if (fd_to_connections.size() >= MAX_CLIENTS) {
-                    // 拒接。注意这条连接还没进表、也没进 epoll，更没有 outbox ——
-                    // 所以不能像普通连接那样"入队 + 等主线程 flush"，只能当场处理。
+                    // 拒接。注意这条连接还没进表、也没进 epoll，没有 outbox
+                    // 不存在worker和主线程竞争，可以直接只能当场处理。
                     //   明文连接：此刻 fd 还是阻塞的，直接 ::send 一次性写出去，
                     //             消息很短，正常情况下一次就写完。MSG_NOSIGNAL 防止
                     //             对端刚好已经断了而触发 SIGPIPE（虽然全局也忽略了）。
-                    //   TLS 连接：连握手都还没开始，SSL 对象都还没建，没法加密 ——
+                    //   TLS 连接：连握手都还没开始，SSL 对象都还没建，没法加密，
                     //             只能记条日志然后直接关，客户端会看到"连上就断"。
                     if (!from_tls) {
                         std::string line = sys_event_line(errc::SERVER_FULL, "聊天室已满，请稍后再试。");
@@ -1006,16 +972,16 @@ int main() {
                 set_nonblocking(client_fd);
 
                 // 把它登记进连接表（client_manager.cpp）：
-                //   · uid = -1、phase = PHASE_AUTH、记下 last_ping / connected_at
-                //   · 如果是 TLS 连接，还会在这里建 SSL* 并把状态标成 HANDSHAKING
-                //     （注意：只是建好对象，握手是后面收到事件时一步步推进的）
+                //初始化为uid = -1、phase = PHASE_AUTH、记下 last_ping / connected_at
+                // 如果是 TLS 连接，还会在这里建 SSL* 并把状态标成 HANDSHAKING
+                // 只是建好对象，握手是后面收到事件时一步步推进的
                 // 失败（比如 SSL 创建失败）时表里没有它的记录，所以 fd 要在这里关。
                 if (add_client(client_fd, from_tls) < 0) {
                     close(client_fd);
                     continue;
                 }
 
-                // 注册进 epoll。这里只挂 EPOLLIN：
+                // 注册进 epoll。这里只挂 EPOLLIN
                 // 新连接先要读（TLS 的握手数据也走"可读"），
                 // 需要 EPOLLOUT 时（握手等待可写、outbox 有积压）再由
                 // refresh_write_interest 按需加上，避免水平触发空转。
@@ -1032,21 +998,17 @@ int main() {
                 continue;
             }
 
-            // ---------- 情况 D：客户端 fd 的事件 ----------
+            // 情况 D：客户端 fd 的事件
             // 先拿连接对象。共享锁 + 拷 shared_ptr：
-            // 主线程是唯一会 erase 这张表的执行者，所以严格说这里不会被别人抢删；
-            // 但留一份 shared_ptr 让 conn 在整个处理过程中都确定有效
-            // （哪怕 read_and_dispatch 内部已经把这条连接清理掉了），
+            // 主线程是唯一会 erase 这张表的执行者，严格说这里不会被别人抢删
             // 以后若放宽"清理只由主线程做"的约束也不会出错。
             std::shared_ptr<Connection> conn;
             {
                 std::shared_lock<std::shared_mutex> map_lock(conn_map_mtx);
                 auto it = fd_to_connections.find(fd);
                 if (it == fd_to_connections.end()) {
-                    // 表里没有 = 这条连接已经被清理了（比如同一批事件里，心跳超时那步
-                    // 刚把它清掉）。这里**绝不能**再 DEL/close 一次：
-                    // fd 可能已经关了、号码也可能被复用给新连接，二次 close 就是误杀。
-                    // 而 epoll 在 fd 关闭时本来就会自动摘掉它的注册，什么都不做最安全。
+                    // 表里没有 = 这条连接已经被清理了
+                    //同上，不可以再次清理，可能误杀新fd的主人
                     continue;
                 }
                 conn = it->second;
@@ -1056,7 +1018,7 @@ int main() {
                 continue;
             }
 
-            // ---- D1：TLS 还在握手 ----
+            // D1：TLS 还在握手
             // 握手期间的 EPOLLIN / EPOLLOUT 都只用来推进 SSL_accept，不碰业务数据。
             // 非阻塞握手是"一步一停"的：每次事件给它一次机会往前走一步，
             // 走不动就返回"还缺什么"（等可读 or 等可写），主循环据此调整关心的事件。
@@ -1097,11 +1059,11 @@ int main() {
                 }
             }
 
-            // ---- D2：可写事件 ----
+            // D2：可写事件
             // 只有在 refresh_write_interest 判定"确实需要写"时才会挂上 EPOLLOUT，
             // 所以能收到它，说明要么 outbox 有积压、要么之前 SSL_read 在等可写。
             if (events[i].events & EPOLLOUT) {
-                // 之前读路径被 SSL_read 的 WANT_WRITE 卡住过？现在可写了，
+                // 之前读路径被 SSL_read 的 WANT_WRITE 卡住过，现在可写了，
                 // 待会儿要重试一次读。
                 bool retry_read = (conn->tls_state == TlsState::READY && conn->tls_want_write);
                 // 先清标记：这次写/读的结果会重新决定还需不需要它，
@@ -1120,18 +1082,19 @@ int main() {
             }
             if (!(events[i].events & EPOLLIN)) continue;
 
-            // ---- D3：可读事件（普通数据；TLS 此时已是 READY 状态）----
+            // D3：可读事件（普通数据；TLS 此时已是 READY 状态）
             // 读空、切包、派发。返回 false 说明连接在读的过程中被清理了，立刻停手。
             if (!read_and_dispatch(fd, conn, pool, executor)) continue;
             // 读的过程中可能已经改变了"要不要写"的状态：
-            //   · JSON 解析失败 → 往 outbox 塞了一条错误事件（现在有积压，该挂 EPOLLOUT）；
-            //   · TLS 读可能清了 tls_want_read、或设了 tls_want_write。
-            // 所以每次读完都要重新算一遍关心的写事件。
+            //   1 JSON 解析失败 → 往 outbox 塞了一条错误事件（现在有积压，该挂 EPOLLOUT）；
+            //   2 TLS 读可能清了 tls_want_read、或设了 tls_want_write
+            // 所以每次读完都要重新算一遍关心的写事件
             refresh_write_interest(*conn);
         }
     }
+    //如果收到了shutdown_requested，就会退出上方主循环，进行结束阶段
 
-    // ==================== 收尾：有序退出 ====================
+    // 收尾：有序退出
     // 顺序是设计过的：
     //  1) executor.shutdown()：不再派发新任务，并等"已经投进线程池的任务"全部跑完。
     //     不先等它，就会出现"主线程在存用户状态、worker 同时在改同一条连接"的局面。
@@ -1154,9 +1117,8 @@ int main() {
 
 // 退出前把"每个在线用户当前在哪"写回数据库。
 // 正常退出时，每条连接断开都会各自写一次；但进程是被信号优雅终止的，
-// 这些连接并没有走 cleanup_connection，所以统一在这里补一次 ——
-// 不然下次登录，所有人都发现自己回到了大厅。
-//
+// 这些连接并没有走 cleanup_connection，所以统一在这里补一次
+// 不然下次登录，所有人都发现自己回到了大厅
 // 持共享锁遍历：这时 worker 已经停了（executor.shutdown() 在前面），
 // 没有人在改表，共享锁只是防御性写法，顺便保证不改容器。
 // 数据库写失败不在这一层重试/报错 —— 退出流程要往前走，DB 层自己会打日志。
@@ -1169,16 +1131,9 @@ void save_users() {
     }
 }
 
-// ============================================================================
 // push_to_close_queue —— 登记"这条连接该关了"（任何线程都能调）
-// ============================================================================
-// 为什么要有它：close 只能由主线程做（socket 的读写权在主线程手里），
-// 但"该关"这个判断往往发生在 worker 里（重复登录踢旧连接、命令要求退出、
-// outbox 积压超过 1MB……）。worker 不能直接 close，也不能直接调
-// cleanup_connection —— 那会和主线程对连接表的读写撞在一起。
 // 所以 worker 只做两件事：给连接打上 pending_close 标记，再把 fd 塞进关闭队列；
 // 主线程每轮循环开头排空队列，真正执行 cleanup_connection。
-//
 // 加锁顺序：close_mtx → conn_map_mtx(共享) → 该连接的 outbox_mtx。
 // 全文件都按这个方向嵌套（主循环消费时只持 close_mtx 出队，然后放锁才调 cleanup；
 // cleanup 里也是先 flush_outbox 放锁、再拿 conn_map 独占锁），所以不会有环。
@@ -1189,12 +1144,7 @@ void push_to_close_queue(int fd) {
         std::shared_lock<std::shared_mutex> map_lock(conn_map_mtx);
         auto it = fd_to_connections.find(fd);
         if (it != fd_to_connections.end() && it->second) {
-            // 置位必须和 post_to_fd 的复查用**同一把 outbox 锁**，否则会出现这种交错：
-            //   post_to_fd: 复查 pending_close == false ─┐
-            //                                              这里置 pending_close = true
-            //   主线程: 排空队列 → cleanup → flush → close ─┘
-            //   post_to_fd: 继续把消息 push 进 outbox
-            // 结果这条消息被塞进一个已经没人再 flush 的队列里，永远发不出去。
+            // 置位必须和 post_to_fd 的复查用同一把 outbox 锁
             // 用一把锁把"复查"和"置位"串起来之后，只可能是两种结局：
             //   消息先入队 → cleanup 开头那次 flush 会把它发出去；
             //   或者置位先发生 → post_to_fd 复查时看到 true，这次消息直接丢弃。
@@ -1204,14 +1154,10 @@ void push_to_close_queue(int fd) {
     }
 
     // 表里找不到（已经被清理过）也照样入队：消费端会再检查一遍，
-    // 找不到就丢掉这条记录。这样调用方不用操心时序。
-    //
-    // 置位一定要在入队**之前**：消费端拿到 fd 后会检查 pending_close，
-    // 只有"已经置位"的才真正清理。顺序反过来的话，主线程可能刚好在这一瞬间
-    // 取出 fd、看到还没置位，就把这次关闭请求当成过期记录丢掉了。
+    // 找不到就丢掉这条记录。这样调用方不用操心时序
     closed_fds.push(fd);
 
     // 这里不主动 wake_reactor()：关闭队列每轮循环都会排空一次，
     // 而 epoll_wait 最多等 1 秒就会因超时醒来，所以最坏延迟 1 秒左右。
-    // （outbox 积压超限那条路径在 post_to_fd 里自己会 wake，那种情况要立刻关。）
+    // outbox 积压超限也会准备关闭fd
 }
