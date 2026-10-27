@@ -16,6 +16,7 @@
 #include <set>
 #include <cctype>
 #include <ctime>
+#include <cstdint>
 #include <mutex>
 #include <shared_mutex>
 #include <atomic>
@@ -57,6 +58,10 @@ struct Connection{
     int fd;
     int uid;
     int current_room_id;
+    // 连接代次（在 add_client 里分配，进程内单调递增）。
+    // 存在的唯一目的：识别"fd 被关闭后又被复用"的情况 —— 任务里带的是 fd 这个数字，
+    // 执行前用 conn_id 核对一下这个号码上还是不是当初那条连接。
+    uint64_t conn_id = 0;
     std::string recv_buffer; //缓冲区
     SessionPhase phase=PHASE_AUTH;
     time_t last_ping;

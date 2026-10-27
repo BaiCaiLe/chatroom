@@ -919,7 +919,28 @@ static int handle_packet_impl(int fd, const json& j) {
 // 数据包入口：字段类型不对时 nlohmann 的 value() 会抛 type_error，
 // 而这里是在 worker 线程里跑的，异常逃出线程函数就是 std::terminate（整服退出）。
 // 所以在最外层兜住，回一条 PARAM_ERROR 给客户端，而不是让服务器死掉。
-int handle_packet(int fd, const json& j) {
+//
+// 第二个参数 conn_id 是"这条任务该作用在谁身上"的凭证：
+// 主线程派发任务时携带的是连接代次，而任务可能在队列里排上一阵子才被执行。
+// 这段时间里原来的连接完全可能已经断开、fd 被 close，然后被内核复用给一条新连接。
+// 如果只管 fd 号就干活，这条迟到的命令就会作用到一个陌生人身上
+// （给别人的客户端回包、甚至把别人的连接当成自己的来认证）。
+// 所以执行前先核对：这个 fd 现在对应的连接，代次还是不是当初那个？
+int handle_packet(int fd, uint64_t conn_id, const json& j) {
+    {
+        std::shared_lock<std::shared_mutex> map_lock(conn_map_mtx);
+        auto it = fd_to_connections.find(fd);
+        if (it == fd_to_connections.end() || !it->second || it->second->conn_id != conn_id) {
+            // 连接已经没了，或者这个 fd 号已经换成了另一条连接：整条任务作废。
+            // 注意这里只是"丢弃"，不做任何清理 —— 新连接不关我们的事。
+            std::cout << "[dispatch] 丢弃过期任务：fd=" << fd
+                      << "（连接已关闭或 fd 已被复用）" << std::endl;
+            return 0;
+        }
+    }
+    // 说明：核对和下面 handle_packet_impl 里那次查表之间仍有微秒级的空隙
+    // （理论上仍可能被复用），但相比"整段排队时间"已经压缩了几个数量级；
+    // 要彻底消除得把连接对象本身传给任务，那是一次更大的改造。
     try {
         return handle_packet_impl(fd, j);
     } catch (const std::exception &e) {
