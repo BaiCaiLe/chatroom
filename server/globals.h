@@ -35,16 +35,6 @@ extern std::shared_mutex rooms_mtx;
 // roomNameToId 容器锁：保护房间名的增删操作
 extern std::shared_mutex roomNameToId_mtx;
 
-// ============================================================
-// P0 并发加固：连接表 / 用户名表 容器锁
-// ============================================================
-// conn_map_mtx 保护四张连接表：uid_to_fd / fd_to_uid /
-//   fd_to_connections / uid_to_connections
-// 规则：
-//   发送路径（post_to_fd / post_to_uid）持【共享锁】查表并完成发送；
-//   cleanup_connection 清理连接时持【独占锁】再 erase + close。
-//   效果：cleanup 必须等所有在途发送放行才能 close fd，
-//         杜绝"发送发到一半 fd 被关/被复用"的竞态。
 extern std::shared_mutex conn_map_mtx;
 
 // name_map_mtx 保护：uid_to_name / name_to_uid / usernames

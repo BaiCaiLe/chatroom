@@ -1,7 +1,6 @@
 #ifndef PROTOCOL_H
 #define PROTOCOL_H
 
-// ============================================================
 // 协议信封（JSON 化改造：请求与响应同构，均为单行 JSON + '\n' 分帧）
 //
 //   命令应答 response:
@@ -15,8 +14,6 @@
 //   1. dump() 会把文本内换行转义为 \\n，单行性有保证，客户端按行收包；
 //   2. error.code 是机器可读枚举（客户端分支逻辑用它），message 仅为人读兜底；
 //   3. 业务代码禁止再手拼字符串发送，一律走本文件 helper。
-// ============================================================
-
 #include <string>
 #include "json.hpp"
 #include "net_send.h"       // post_to_fd / post_to_uid
@@ -27,7 +24,7 @@ using nlohmann::json;
 // json → 单行报文（NDJSON 分帧）
 inline std::string proto_line(const json& j) { return j.dump() + "\n"; }
 
-// ---------- 命令应答：response ----------
+// 命令应答：response
 
 inline void resp_ok_fd(int fd, const std::string& cmd, const json& data = json::object()) {
     json j{{"type", "response"}, {"cmd", cmd}, {"ok", true}, {"data", data}};
@@ -53,7 +50,7 @@ inline void resp_err_uid(int uid, const std::string& cmd,
     post_to_uid(uid, proto_line(j));
 }
 
-// ---------- 服务端推送：event ----------
+// 服务端推送：event
 
 inline void event_fd(int fd, const std::string& event, const json& data) {
     json j{{"type", "event"}, {"event", event}, {"data", data}};
@@ -83,7 +80,7 @@ inline void sys_event_fd(int fd, const std::string& code, const std::string& mes
     post_to_fd(fd, sys_event_line(code, message));
 }
 
-// ---------- 错误码常量（全局唯一枚举） ----------
+// 错误码常量（全局唯一枚举）
 namespace errc {
     inline constexpr const char* PARAM_ERROR        = "PARAM_ERROR";        // 缺参数/参数非法
     inline constexpr const char* FORMAT_INVALID     = "FORMAT_INVALID";     // 用户名/密码格式不合法

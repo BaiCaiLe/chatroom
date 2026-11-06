@@ -62,14 +62,14 @@ struct Connection{
     // 存在的唯一目的：识别"fd 被关闭后又被复用"的情况 —— 任务里带的是 fd 这个数字，
     // 执行前用 conn_id 核对一下这个号码上还是不是当初那条连接。
     uint64_t conn_id = 0;
-    std::string recv_buffer; //缓冲区
+    std::string recv_buffer; //服务器接收消息的缓冲区
     SessionPhase phase=PHASE_AUTH;
     time_t last_ping;
     time_t connected_at;                    // 接入时刻：未认证超时从这一刻算，不随收包续命
     std::atomic<bool> pending_close{false}; // 连接是否待关闭（worker 写 / 主循环读，需原子）
 
-    // ---- 发送队列（outbox）：worker 只入队，主线程负责真正写 socket ----
-    // 为什么：TLS 的 SSL* 不能跨线程，写必须收敛到 reactor 线程；
+    // 发送队列（outbox）：worker 只入队，主线程负责真正写 socket
+    // TLS 的 SSL* 不能跨线程，写必须收敛到 reactor 线程；
     // 顺便让 worker 不再因对端不读而被阻塞。
     std::mutex outbox_mtx;               // 保护 outbox / outbox_off
     std::deque<std::string> outbox;      // 待发消息（保持入队顺序）
@@ -77,7 +77,7 @@ struct Connection{
     std::atomic<size_t> outbox_bytes{0}; // 待发总字节，水位判断用（可无锁读）
     bool write_interest = false;         // 是否已注册 EPOLLOUT（仅主线程读写）
 
-    // ---- TLS（SSL* 只能 reactor 线程碰） ----
+    //TLS（SSL* 只能 reactor 线程碰）
     SSL *ssl = nullptr;                  // 空 = 明文连接
     TlsState tls_state = TlsState::PLAINTEXT;
     bool tls_want_write = false;         // SSL 层在等 socket 可写才能前进（握手/读路径都可能置位）

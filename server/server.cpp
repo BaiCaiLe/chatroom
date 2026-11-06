@@ -1,21 +1,16 @@
-// server.cpp 聊天室服务器的进程入口与"主反应堆"（reactor）
+// server.cpp 主进程（和线程）
 //采用Reactor模型，主线程+4个工作线程（工作线程数量可以改）
 //  主线程（IO线程，这个mian里面的线程），有他唯一控制fd
 //    accept、recv/SSL_read、send/SSL_write、close 全归它干。它的本体是一个
-//    epoll 事件循环：epoll_wait 等事件 → 按 fd 的类型分派处理 → 回到 epoll_wait。
-//    这种"一个线程 + 事件多路复用"的结构叫 reactor（反应堆）模式。
-//
-//  4 个 worker 线程（threadpool.h / threadpool.cpp）：只跑 handle_packet 里的
-//    业务逻辑（校验参数、查数据库、组响应包）。它们不碰socket本体，但可以
-//     通过队列，告诉主线程，对IO干什么
-//    要发消息就调 post_to_fd / post_to_uid（net_send.cpp），
-//     把消息追加到目标连接的 outbox 队列，再往 eventfd 写一次来唤醒主线程，由主线程统一写出去。
-//
+//    epoll 事件循环：epoll_wait 等事件 → 按 fd 的类型分派处理 → 回到 epoll_wait
+
+//  4 个 worker 线程（threadpool.h / threadpool.cpp）：只跑 handle_packet 里的业务逻辑
+    //不碰fd本体，通过队列等方式，告诉主线程要操作这些fd
+//     发送消息时，把消息追加到目标连接的 outbox 队列，再往 eventfd 写一次来唤醒主线程，由主线程统一写出去。
+
 //  为什么要这么切：
-//    1) 业务里藏着同步数据库调用（登录查用户、进房查成员……）。这些如果放在
-//       主线程，一条慢 SQL 就把连接手法卡了；放进 worker 后，
-//       主线程永远只做"拷数据、发数据"这类不会长期阻塞的事。
-//    2) 让多个线程同时写同一个 socket，会让两条 JSON 的字节交错拼在一起，
+//    1业务线程涉及到数据库读写磁盘，速度慢，不能卡主网络收发
+//    2让多个线程同时写同一个 socket，会让两条 JSON 的字节交错拼在一起，
 //       收端直接解析失败；而"一个线程在写、另一个线程在 close"更是经典竞态
 //       （写到一半 fd 被关，甚至被内核复用给新连接，数据就发错人了）。
 //       把 socket 的读写权收归主线程一个线程，这类竞态从根上不存在。
@@ -26,8 +21,8 @@
 //       read_and_dispatch：recv / SSL_read 读进 conn->recv_buffer（TCP传字节流的缓冲区）
 //       按 '\n' 切成一条条完整消息（协议是 NDJSON：一行一个紧凑 JSON）
 //       json::parse
-//       未认证（uid == -1）交给 pool.enqueue 直接跑
-//        已认证        交给 executor.submit(uid, ...)，保证同一用户的消息串行
+//       未认证（uid == -1）：交给 pool.enqueue 直接跑
+//        已认证 ： 交给 executor.submit(uid, ...)，保证同一用户的消息串行
 
 //  出站（服务器 → 客户端）：
 //    worker 里 post_to_fd：消息追加进 conn->outbox，再 wake_reactor() 写 eventfd
@@ -65,7 +60,7 @@
 // 五、本文件的函数索引
 
 //    handle_error            启动阶段某个系统调用失败 → 打印原因并退出
-//    signal_handler          信号处理函数：只往自管道写一个字节 'x'（详解见下）
+//    signal_handler          信号处理函数：只往自管道写一个字节 'x'
 //    set_nonblocking         给 fd 加上 O_NONBLOCK
 //    make_listener           创建一个监听 socket
 //    cleanup_connection      彻底清理一条连接（唯一真正 close 客户端 fd 的地方）

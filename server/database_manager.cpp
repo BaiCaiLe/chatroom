@@ -3,12 +3,16 @@
 #include <cstdlib>
 #include <chrono>
 
+// sql:: 类型来自 MySQL Connector/C++；本类把它们包装成项目需要的查询和写入接口。
+// 这里可能执行阻塞 SQL，业务调用放在 worker；每个线程复用自己的数据库会话。
 DatabaseHandler& DatabaseHandler::getInstance() {
+    // 函数内 static 首次调用时初始化；C++ 保证初始化过程不会被多个线程重复执行。
     static DatabaseHandler instance;
     return instance;
 }
 DatabaseHandler::~DatabaseHandler() {
     if (conn_) {
+        // 这里只释放管理器的初始化连接，不负责销毁各线程的 thread_local 连接。
         delete conn_;
         conn_ = nullptr;
     }
@@ -16,19 +20,20 @@ DatabaseHandler::~DatabaseHandler() {
 bool DatabaseHandler::init(const std::string& host, const std::string& user,
                            const std::string& password, const std::string& database,
                            int port=3306) {
-    std::lock_guard<std::mutex> lock(mtx_); // 防止多线程同时初始化
+    std::lock_guard<std::mutex> lock(mtx_); // 仅串行化初始化，不能靠它保护之后的业务 SQL。
+    // 配置复制到管理器，供每个线程以后建立独立连接；初始化应在 worker 启动前完成。
     host_ = host;
     user_ = user;
     pass_ = password;
     database_ = database;
     try {
-        // 1. 获取 MySQL 驱动实例
+        // 驱动是库管理的入口对象，不由此处 delete；它不是已经连到 MySQL 的会话。
         sql::mysql::MySQL_Driver* driver = sql::mysql::get_mysql_driver_instance();
-        // 2. 建立 TCP 连接
+        // connect 才实际连接并认证数据库账号；端口取自 host，当前没有使用 port 参数。
         conn_ = driver->connect(host, user, password);
-        // 3. 选中具体的数据库
+        // 一个 MySQL 服务可有多个数据库，setSchema 选择后续 SQL 的默认数据库。
         conn_->setSchema(database);
-        // 4. 设置字符集（防止中文乱码）
+        // 指定查询结果的字符集，不是为字符串做加密，也不等同于完整连接字符集配置。
         conn_->setClientOption("characterSetResults", "utf8mb4");
         
         std::cout << "[Database] 连接成功！" << std::endl;
@@ -40,11 +45,13 @@ bool DatabaseHandler::init(const std::string& host, const std::string& user,
 }
 
 bool DatabaseHandler::initFromEnv() {
+    // getenv 返回环境中的借用字符串；先检查空指针和空内容，不打印账号密码。
     const char* pass = std::getenv("CHATROOM_DB_PASSWORD");
     if (!pass || !*pass) {
         std::cerr << "[Database] 缺少环境变量 CHATROOM_DB_PASSWORD，拒绝启动" << std::endl;
         return false;
     }
+    // 非秘密配置允许默认值；构造 std::string 保存副本，不长期持有 getenv 的指针。
     auto env_or = [](const char* name, const char* fallback) {
         const char* v = std::getenv(name);
         return (v && *v) ? std::string(v) : std::string(fallback);
@@ -63,18 +70,24 @@ bool DatabaseHandler::getUserPassword(const std::string& username,std::string& p
             std::cerr << "[Database] 未初始化连接" << std::endl;
             return false;
         }
+        // ? 是数据占位符，用户名不拼进 SQL 文本，避免输入变成 SQL 语法。
         sql::PreparedStatement* pstmt = conn->prepareStatement(
             "SELECT password FROM users WHERE name = ?"
         );
+        // 参数序号从 1 开始；绑定的是第一个 ?，不是第一个查询结果列。
         pstmt->setString(1, username);
+        // executeQuery 执行 SELECT 并返回结果集；拿到结果集不代表已经停在第一行。
         sql::ResultSet* res = pstmt->executeQuery();
         std::string password;
         if (res->next()) {
+            // next 推进到第一行后才能取列；存储值可能是哈希串，也可能是旧明文。
             password = res->getString("password");
         }
+        // 此处是手动释放的正常路径；裸指针不会像 unique_ptr 那样在异常时自动清理。
         delete res;
         delete pstmt;
         passwordWaited = password;
+        // true 表示 SQL 查询成功；没有匹配用户时输出空串，不代表认证成功。
         return true;
     } catch (const sql::SQLException& e) {
         std::cerr << "[Database] 查询失败: " << e.what() << std::endl;
@@ -93,8 +106,10 @@ bool DatabaseHandler::registerUser(const std::string& username, const std::strin
             "INSERT INTO users (name, password, current_room_id) VALUES (?, ?, ?)"
         );
         pstmt->setString(1, username);
+        // password 是调用方生成的哈希串；数据库接口不负责把明文变成哈希。
         pstmt->setString(2, password);
         pstmt->setInt(3, currentRoomId);
+        // INSERT 在默认自动提交模式下单独提交；SQL 异常会进入下面的 catch。
         pstmt->execute();
         delete pstmt;
         return true;
@@ -105,7 +120,7 @@ bool DatabaseHandler::registerUser(const std::string& username, const std::strin
 }
 Client DatabaseHandler::findUserByName(const std::string& username) {
     Client client;
-    // 极其重要：显式设置默认值为 -1，防止返回未初始化的垃圾值
+    // 正常查询没有命中时返回这份未命中记录，业务层用 uid == -1 判断没有用户。
     client.uid = -1;
     client.current_room_id = -1;
     client.name = "";
@@ -117,16 +132,19 @@ Client DatabaseHandler::findUserByName(const std::string& username) {
         std::cerr << "Database connection is null!" << std::endl;
         return Client{};
         }
+        // unique_ptr 接管库返回的对象，离开作用域或遇到异常时自动 delete。
         std::unique_ptr<sql::PreparedStatement> pstmt(
             conn->prepareStatement("SELECT uid, name, password, current_room_id FROM users WHERE name = ?")
         );
         pstmt->setString(1, username);
+        // res 后创建、先销毁，结果集先于它所依赖的语句释放。
         std::unique_ptr<sql::ResultSet> res(pstmt->executeQuery());
         
         if (res->next()) {
-            // 查到了！把数据库里的值全部填进 Client
+            // getInt/getString 按列名取当前行，返回值复制进 Client，不借用结果集内存。
             client.uid = res->getInt("uid");
             client.name = res->getString("name");          
+            // 取出存储串供业务层校验；读取它不会解密出明文，也不代表已经登录成功。
             client.password = res->getString("password");
             client.current_room_id = res->getInt("current_room_id");
         }
@@ -138,11 +156,11 @@ Client DatabaseHandler::findUserByName(const std::string& username) {
     return client;
 }
 sql::Connection* DatabaseHandler::getConnection() {
-    std::lock_guard<std::mutex> lock(mtx_);  // 确保线程安全
+    std::lock_guard<std::mutex> lock(mtx_);  // 只保护读取指针；返回后锁释放，不保护后续 SQL。
     return conn_;
 }
 
-//   根据用户名查询 UID  
+// 按用户名读取数据库分配的 UID，不是为连接分配 fd 或连接代次。
 int DatabaseHandler::getUidByName(const std::string& username) {
 
     
@@ -185,9 +203,8 @@ bool DatabaseHandler::updateUserRoom(int uid, int roomId) {
         int affected = pstmt->executeUpdate();
         delete pstmt;
         if (affected == 0) {
-            // executeUpdate 返回的是"实际改变的行数"，新值和旧值相同也返回 0
-            // （比如 uid 本来就不在任何房间，退出/断线时又写一次 -1），
-            // 不能据此判定用户不存在。再查一次：真的查不到才算失败
+            // 影响行数为零可能是新旧值相同，不能只凭它断定用户不存在。
+            // SELECT 1 只查询是否有匹配行；存在时，这次重复更新仍按成功处理。
             std::unique_ptr<sql::PreparedStatement> check(
                 conn->prepareStatement("SELECT 1 FROM users WHERE uid = ?")
             );
@@ -219,7 +236,8 @@ bool DatabaseHandler::loadRoomForInit(int roomId,
             std::cerr << "[Database] 未初始化连接" << std::endl;
             return false;
         }
-        // 1. 查询房间主表 
+        // 先查房间主记录，再查管理员关系；这是两次查询，不是同一条 JOIN。
+        // 当前 SELECT 没有 topic 列，函数也不写 outTopic，不能据接口名字推断它已加载。
         std::unique_ptr<sql::PreparedStatement> pstmt(
             conn->prepareStatement("SELECT name, owner_uid, locked, password FROM rooms WHERE id = ?")
         );
@@ -231,13 +249,14 @@ bool DatabaseHandler::loadRoomForInit(int roomId,
             return false;
         }
 
-        // 填充基本信息
+        // 引用输出参数让调用者拿到资料；locked 的整数值转换成 C++ bool。
         outName = res->getString("name");
         outOwnerUid = res->getInt("owner_uid");
         outLocked = (res->getInt("locked") == 1);
+        // SQL NULL 和空字符串不同，这里统一输出为空串；房间密码当前仍原样存储。
         outPassword = res->isNull("password") ? "" : res->getString("password");
 
-        // 2. 查询管理员列表 
+        // 管理员可有多行，逐行放进 set；这里取得的是 UID，不是在线连接 fd。
         outAdmins.clear();
         pstmt.reset(conn->prepareStatement("SELECT user_id FROM room_admins WHERE room_id = ?"));
         pstmt->setInt(1, roomId);
@@ -286,7 +305,7 @@ bool DatabaseHandler::addAdmin(int roomId, int uid) {
             std::cerr << "[Database] 未初始化连接" << std::endl;
             return false;
         }
-        // 使用 INSERT IGNORE：如果已存在则忽略，不报错
+        // INSERT IGNORE 可跳过重复键关系，重复添加不必再插一行；并非忽略所有 SQL 异常。
         std::unique_ptr<sql::PreparedStatement> pstmt(
             conn->prepareStatement("INSERT IGNORE INTO room_admins (room_id, user_id) VALUES (?, ?)")
         );
@@ -374,6 +393,7 @@ bool DatabaseHandler::updateRoomLocked(int roomId, bool locked) {
         std::unique_ptr<sql::PreparedStatement> pstmt(
             conn->prepareStatement("UPDATE rooms SET locked = ? WHERE id = ?")
         );
+        // 参数类型与数据库列对应：bool 用 0/1 保存，第二个参数绑定房间 ID。
         pstmt->setInt(1, locked ? 1 : 0);
         pstmt->setInt(2, roomId);
         pstmt->executeUpdate();
@@ -395,6 +415,7 @@ bool DatabaseHandler::updateRoomPassword(int roomId, const std::string& password
         std::unique_ptr<sql::PreparedStatement> pstmt(
             conn->prepareStatement("UPDATE rooms SET password = ? WHERE id = ?")
         );
+        // 这是进入房间的密码，当前原样写库；不要与 users.password 的哈希约定混淆。
         pstmt->setString(1, password);
         pstmt->setInt(2, roomId);
         pstmt->executeUpdate();
@@ -419,6 +440,7 @@ bool DatabaseHandler::updateRoomTopic(int roomId, const std::string& newTopic) {
         pstmt->setString(1, newTopic);
         pstmt->setInt(2, roomId);
         int affectedRows = pstmt->executeUpdate();
+        // 当前仅按影响行数判失败；为零也可能是主题没变，这里没有另查房间是否存在。
         if (affectedRows == 0) {
             std::cerr << "[Database] 房间 ID=" << roomId << " 不存在，更新主题失败" << std::endl;
             return false;
@@ -439,7 +461,7 @@ int DatabaseHandler::createRoom(const std::string& roomName, int creatorUid) {
     }
     try {
 
-        //  检查房间名是否已存在
+        // COUNT(*) 返回匹配数量；这次预查在事务之前，不会锁住房间名阻止别人同时创建。
         std::unique_ptr<sql::PreparedStatement> checkStmt(
             conn->prepareStatement("SELECT COUNT(*) FROM rooms WHERE name = ?")
         );
@@ -451,10 +473,11 @@ int DatabaseHandler::createRoom(const std::string& roomName, int creatorUid) {
             return -1;
         }
 
-        // 开启事务
+        // 关闭自动提交，让房间、成员、管理员三组写入一起提交，而不是逐条生效。
+        // 这是 MySQL 事务，不是 C++ 互斥锁；它也不替调用者更新内存房间状态。
         conn->setAutoCommit(false);
 
-        //  插入新房间
+        // 新房间由数据库生成 ID；初始不锁定、密码为 NULL、主题为空串。
         std::unique_ptr<sql::PreparedStatement> insertStmt(
             conn->prepareStatement(
                 "INSERT INTO rooms (name, owner_uid, locked, password, topic) VALUES (?, ?, 0, NULL, '')"
@@ -464,11 +487,13 @@ int DatabaseHandler::createRoom(const std::string& roomName, int creatorUid) {
         insertStmt->setInt(2, creatorUid);
         insertStmt->executeUpdate();
 
-        // 获取自增ID
+        // LAST_INSERT_ID 属于当前连接，不能换另一条数据库连接去取本次插入的 ID。
+        // SQL 是固定文本，没有外部参数，因此这里使用普通 Statement。
         std::unique_ptr<sql::Statement> stmt(conn->createStatement());
         std::unique_ptr<sql::ResultSet> idRes(stmt->executeQuery("SELECT LAST_INSERT_ID()"));
         int newRoomId = -1;
         if (idRes->next()) {
+            // 这里的 1 是结果列序号；与 PreparedStatement 的参数序号是两回事。
             newRoomId = idRes->getInt(1);
         } else {
             std::cerr << "[Database] 获取新房间ID失败" << std::endl;
@@ -493,7 +518,7 @@ int DatabaseHandler::createRoom(const std::string& roomName, int creatorUid) {
         adminStmt->setInt(2, creatorUid);
         adminStmt->executeUpdate();
 
-        //  提交事务
+        // commit 提交这组写入；恢复自动提交，避免复用连接的后续操作仍困在事务模式。
         conn->commit();
         conn->setAutoCommit(true);
 
@@ -503,6 +528,7 @@ int DatabaseHandler::createRoom(const std::string& roomName, int creatorUid) {
 
     } catch (const sql::SQLException& e) {
         std::cerr << "[Database] createRoom 失败: " << e.what() << std::endl;
+        // 撤销尚未提交的写入；连接本身故障时回滚也可能抛异常，这里不让清理异常外逃。
         try { if (conn) { conn->rollback(); conn->setAutoCommit(true); } } catch (...) {}
         return -1;
     }
@@ -544,10 +570,10 @@ bool DatabaseHandler::moveUserToRoom(int uid, int fromRoomId, int toRoomId) {
             return true;
         }
 
-        // 1. 开启事务
+        // 迁移涉及两张关系表和用户当前位置，放在一个事务中，避免只迁移了一半。
         conn->setAutoCommit(false);
 
-        // 2. 从原房间移除固定成员
+        // 固定成员关系记录持久化归属；这里不操作在线连接或内存成员集合。
         std::unique_ptr<sql::PreparedStatement> pstmtRemove(
             conn->prepareStatement("DELETE FROM room_members WHERE room_id = ? AND user_id = ?")
         );
@@ -555,10 +581,7 @@ bool DatabaseHandler::moveUserToRoom(int uid, int fromRoomId, int toRoomId) {
         pstmtRemove->setInt(2, uid);
         pstmtRemove->executeUpdate();
 
-        // 2.1 一并撤销原房间的管理员身份。
-        // 内存里离开房间时就 erase 了 admins_uid，库里的行不删就会残留：
-        // 房间休眠后复活会从 room_admins 把这个早已不在房里的人恢复成管理员，
-        // 同一个人"离开后再进来"是否还是管理员，取决于房间中间有没有休眠过
+        // 离开时同时撤销持久化管理员关系，否则房间重新加载会恢复已离开的管理员。
         std::unique_ptr<sql::PreparedStatement> pstmtUnadmin(
             conn->prepareStatement("DELETE FROM room_admins WHERE room_id = ? AND user_id = ?")
         );
@@ -582,6 +605,7 @@ bool DatabaseHandler::moveUserToRoom(int uid, int fromRoomId, int toRoomId) {
         pstmtUser->setInt(2, uid);
         int affected = pstmtUser->executeUpdate();
 
+        // 当前把零影响行数视为迁移失败并回滚，不额外区分用户不存在与当前位置未变化。
         if (affected == 0) {
             std::cerr << "[Database] 用户 " << uid << " 不存在，迁移失败" << std::endl;
             conn->rollback();
@@ -629,7 +653,8 @@ bool DatabaseHandler::loadRoomFixedMembers(int roomId, std::set<int>& outFixedMe
     }
 }
 
-//   同步所有内存房间到数据库  
+// 本函数不拿全局房间锁或单房间锁，调用者必须保证传入的内存状态不会并发改变。
+// 同步房间属性和管理员关系，不同步固定成员；返回 false 不等于所有写入都已回滚。
 bool DatabaseHandler::syncAllRoomsToDB(std::unordered_map<int, RoomSession>& rooms) {
     sql::Connection* conn = getThreadLocalConnection();
     if (!conn) {
@@ -648,6 +673,7 @@ bool DatabaseHandler::syncAllRoomsToDB(std::unordered_map<int, RoomSession>& roo
         int successCount = 0;
         int failCount = 0;
 
+        // 外层只建一个事务；不是每个房间各自提交，也没有每房间的保存点。
         conn->setAutoCommit(false);
 
         for (const auto& pair : rooms) {
@@ -667,12 +693,14 @@ bool DatabaseHandler::syncAllRoomsToDB(std::unordered_map<int, RoomSession>& roo
                 pstmtRoom->setInt(5, roomId);
                 int affected = pstmtRoom->executeUpdate();
 
+                // 当前把零影响行数当作失败并跳过后续同步；属性没变时也可能落入此分支。
                 if (affected == 0) {
                     std::cerr << "[Database] 警告：房间 " << roomId << " 在数据库中不存在，跳过同步" << std::endl;
                     failCount++;
                     continue;
                 }
 
+                // 用内存管理员集合替换整份持久化关系：先删旧行，再写入当前 UID 集合。
                 std::unique_ptr<sql::PreparedStatement> pstmtDeleteAdmin(
                     conn->prepareStatement("DELETE FROM room_admins WHERE room_id = ?")
                 );
@@ -680,6 +708,7 @@ bool DatabaseHandler::syncAllRoomsToDB(std::unordered_map<int, RoomSession>& roo
                 pstmtDeleteAdmin->executeUpdate();
 
                 if (!session.admins_uid.empty()) {
+                    // 这里拼接的只有类型固定的整数 ID，不把用户输入的任意字符串当 SQL。
                     std::string sql = "INSERT INTO room_admins (room_id, user_id) VALUES ";
                     int count = 0;
                     for (int uid : session.admins_uid) {
@@ -694,11 +723,13 @@ bool DatabaseHandler::syncAllRoomsToDB(std::unordered_map<int, RoomSession>& roo
                 successCount++;
 
             } catch (const sql::SQLException& e) {
+                // 内层只计失败，不回滚这个房间；此前成功的语句仍可能进入最后的提交。
                 std::cerr << "[Database] 同步房间 " << roomId << " 失败: " << e.what() << std::endl;
                 failCount++;
             }
         }
 
+        // 有房间失败也会走到此处提交；之后用 failCount 报告是否全部成功。
         conn->commit();
         conn->setAutoCommit(true);
 
@@ -722,6 +753,7 @@ int DatabaseHandler::countRoomMembers(int roomId) {
             std::cerr << "[Database] 未初始化连接" << std::endl;
             return -1;
         }
+        // COUNT(*) 聚合返回数量，不把所有成员行传回 C++ 再数；零成员与查询失败不同。
         std::unique_ptr<sql::PreparedStatement> pstmt(
             conn->prepareStatement("SELECT COUNT(*) FROM room_members WHERE room_id = ?")
         );
@@ -750,6 +782,7 @@ bool DatabaseHandler::dissolveRoom(int roomId) {
         return false;
     }
     try {
+        // 成员、管理员、用户当前位置和房间主记录一起处理，避免只删除部分关系。
         conn->setAutoCommit(false);
 
         std::unique_ptr<sql::PreparedStatement> pstmtMembers(
@@ -764,7 +797,7 @@ bool DatabaseHandler::dissolveRoom(int roomId) {
         pstmtAdmins->setInt(1, roomId);
         pstmtAdmins->executeUpdate();
 
-        // 离线成员没走 moveUserToRoom，这里统一把残留的当前位置归到大厅
+        // 按数据库中的当前位置统一迁回大厅，因此离线用户也覆盖到，不只处理在线集合。
         std::unique_ptr<sql::PreparedStatement> pstmtUsers(
             conn->prepareStatement("UPDATE users SET current_room_id = ? WHERE current_room_id = ?")
         );
@@ -779,6 +812,7 @@ bool DatabaseHandler::dissolveRoom(int roomId) {
         int affected = pstmtRoom->executeUpdate();
 
         if (affected == 0) {
+            // DELETE 没有删到房间主记录时，也撤销此前的关系删除和用户迁移。
             std::cerr << "[Database] 房间 " << roomId << " 不存在，解散失败" << std::endl;
             conn->rollback();
             conn->setAutoCommit(true);
@@ -808,10 +842,12 @@ bool DatabaseHandler::updateUserPassword(int uid, const std::string& newPassword
         std::unique_ptr<sql::PreparedStatement> pstmt(
             conn->prepareStatement("UPDATE users SET password = ? WHERE uid = ?")
         );
+        // 注册、改密和旧数据升级先由业务层生成哈希；此处原样保存同一种编码串。
         pstmt->setString(1, newPassword);
         pstmt->setInt(2, uid);
         int affected = pstmt->executeUpdate();
 
+        // 当前按影响行数判断；为零时不另外检查 UID 是否存在。
         if (affected == 0) {
             std::cerr << "[Database] 用户 uid=" << uid << " 不存在，修改密码失败" << std::endl;
             return false;
@@ -829,6 +865,7 @@ bool DatabaseHandler::getRoomAllMemberNames(int roomId, std::vector<std::string>
         if (!conn) return false;
 
         outNames.clear();
+        // room_members 只存 UID，JOIN users 才取得名字；不要求用户此刻在线。
         std::unique_ptr<sql::PreparedStatement> pstmt(
             conn->prepareStatement(
                 "SELECT u.name FROM room_members rm JOIN users u ON rm.user_id = u.uid WHERE rm.room_id = ?"
@@ -847,9 +884,7 @@ bool DatabaseHandler::getRoomAllMemberNames(int roomId, std::vector<std::string>
     }
 }
 
-//  获取房间所有管理员的用户名（含离线）
-//  不能用 get_name_of(uid)：那是内存名字表，本次进程没登录过的用户查不到，
-//  离线管理员会显示成空串。这里和 all 成员列表一样直接查库。
+// 持久化管理员可能没有在线名字缓存，直接 JOIN users 避免离线管理员名字缺失。
 bool DatabaseHandler::getRoomAdminNames(int roomId, std::vector<std::string>& outNames) {
     try {
         sql::Connection* conn = getThreadLocalConnection();
@@ -874,9 +909,7 @@ bool DatabaseHandler::getRoomAdminNames(int roomId, std::vector<std::string>& ou
     }
 }
 
-//  获取房间房主的用户名（含离线）
-//  与 getRoomAdminNames 同一个坑：get_name_of 是内存名字表，
-//  服务器重启后房主还没登录过会查成空串，list 应答的 owner 字段就没了
+// 房主身份从 rooms.owner_uid 关联到 users，名字不依赖房主是否在线或是否已有缓存。
 bool DatabaseHandler::getRoomOwnerName(int roomId, std::string& outName) {
     try {
         sql::Connection* conn = getThreadLocalConnection();
@@ -895,7 +928,7 @@ bool DatabaseHandler::getRoomOwnerName(int roomId, std::string& outName) {
             outName = res->getString("name");
             return true;
         }
-        return false;   // 房间不在库里（大厅 id=0 不在 rooms 表）→ 名字留空，同 getRoomAdminNames 的失败语义
+        return false;   // JOIN 没有匹配记录，outName 保持上面清空后的空串。
     } catch (const sql::SQLException& e) {
         std::cerr << "[Database] getRoomOwnerName 失败: " << e.what() << std::endl;
         return false;
@@ -926,24 +959,32 @@ int DatabaseHandler::getUserCurrentRoom(int uid) {
     }
 }
 sql::Connection* DatabaseHandler::getThreadLocalConnection() {
+    // thread_local 是线程局部存储，与网络 TLS 无关；每个调用线程有自己的一份变量。
+    // 同一 worker 的不同用户任务复用此连接；不是每个聊天用户各建一条 MySQL 连接。
+    // unique_ptr 拥有会话，reset 或线程退出时释放；不同 worker 不并发操作同一会话。
     thread_local std::unique_ptr<sql::Connection> conn;
     thread_local std::chrono::steady_clock::time_point last_used{};
 
+    // steady_clock 单调计时，不会因为校准系统日期而让空闲间隔突然倒退。
     const auto now = std::chrono::steady_clock::now();
-    // MySQL 按 wait_timeout 掐掉空闲连接；闲置后用 SELECT 1 探活，死了就重建
+    // MySQL 可能按 wait_timeout 关闭空闲会话；超过 30 秒未取用时才做一次探活。
+    // 30 秒是本地探测门槛，不是修改数据库服务的 wait_timeout 配置。
     if (conn && now - last_used > std::chrono::seconds(30)) {
         try {
             std::unique_ptr<sql::Statement> stmt(conn->createStatement());
+            // 常量查询只验证本次 SQL 能执行，不读业务表，也不保证下一次查询永远成功。
             stmt->execute("SELECT 1");
         } catch (const sql::SQLException& e) {
             std::cerr << "[Database] 空闲连接已失效，重连: " << e.what() << std::endl;
             conn.reset();
         }
     }
+    // 记录本次取用时间；即使后面的连接创建失败，也会更新这份时间记录。
     last_used = now;
 
     if (!conn) {
         try {
+            // 首次使用或探活失败后才创建；读取启动时保存的配置，不共享 conn_。
             sql::mysql::MySQL_Driver* driver = sql::mysql::get_mysql_driver_instance();
             conn = std::unique_ptr<sql::Connection>(driver->connect(host_, user_, pass_));
             conn->setSchema(database_);
@@ -953,5 +994,6 @@ sql::Connection* DatabaseHandler::getThreadLocalConnection() {
             conn = nullptr;
         }
     }
+    // get 只借出指针，所有权仍在本线程的 unique_ptr；失败时返回 nullptr。
     return conn.get();
 }

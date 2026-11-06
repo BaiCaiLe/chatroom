@@ -7,10 +7,8 @@
 #include <mutex>
 #include <condition_variable>
 #include <functional>
-#include <utility>   // std::forward：把调用者传入参数原本的左值/右值属性继续交给 std::bind
+#include <utility>
 
-// ThreadPool 是整个服务端共用的“工人集合”。
-//
 // Reactor 主线程只负责 accept、epoll、收包、发包和关闭 socket，不直接做登录、查库、
 // 房间操作等可能耗时的业务。它把完整 JSON 包装成任务放进本类的 tasks 队列，
 // 构造函数启动的多个 worker 再从队列中取任务执行。这样某次数据库操作慢一点，
@@ -30,13 +28,10 @@ public:
     // 析构返回时保证没有 worker 仍在访问本对象的队列、锁或条件变量。
     ~ThreadPool();
 
-    // 把“任意可调用对象 + 任意参数”变成一个不带参数的 void() 任务并入队。
-    // 例如 enqueue(handle_packet, fd, conn_id, j) 最终得到的 task，worker 只需 task()。
-    //
+
     // std::bind 默认会把函数和参数衰减后存进自己的闭包：普通实参通常是值拷贝，
     // 所以调用者离开当前作用域后任务仍可执行；若确实要按引用保存，调用方必须显式
     // 使用 std::ref，并自己保证被引用对象一直活到任务执行结束。
-    //
     // 本函数可由多个生产者并发调用。mtx 只保护很短的“把任务放进队列”动作，
     // notify_one 放在解锁之后：被唤醒的 worker 可以马上取得同一把锁，而不用先醒来
     // 又阻塞一次。每次只新增一个任务，所以唤醒一个 worker 就够了。
@@ -50,8 +45,7 @@ public:
         condition.notify_one();
     }
 
-    // std::thread、mutex 和 condition_variable 都代表唯一的运行中资源，不能安全地
-    // “复制一份线程池”；显式删除拷贝操作，也能防止编译器给出含糊难懂的报错。
+    // 强制单例，无法复制、拷贝等
     ThreadPool(const ThreadPool&) = delete;
     ThreadPool& operator=(const ThreadPool&) = delete;
 

@@ -12,9 +12,7 @@
 
 static std::unordered_map<std::string, CommandHandler> cmd_map;
 
-// ============================================================
-// P0 内部辅助：线程安全获取 uid 对应的 fd（不存在返回 -1）
-// ============================================================
+// 内部辅助：线程安全获取 uid 对应的 fd（不存在返回 -1）
 static int get_fd_of(int uid) {
     std::shared_lock<std::shared_mutex> map_lock(conn_map_mtx);
     auto it = uid_to_fd.find(uid);
@@ -32,9 +30,7 @@ int handle_cmd(int idx, const std::string& type, const json& args) {
     }
 }
 
-// ============================================================
 // /join
-// ============================================================
 static int cmd_join(int idx, const json& args) {
     int fd = get_fd_of(idx);
     if (fd == -1) return 0;
@@ -154,9 +150,7 @@ static int cmd_kick(int idx, const json& args) {
     return 0;
 }
 
-// ============================================================
 // /list
-// ============================================================
 static int cmd_list(int idx, const json& args) {
     int fd = get_fd_of(idx);
     if (fd == -1) return 0;
@@ -170,9 +164,7 @@ static int cmd_list(int idx, const json& args) {
     return 0;
 }
 
-// ============================================================
 // /create
-// ============================================================
 static int cmd_create(int idx, const json& args) {
     int fd = get_fd_of(idx);
     if (fd == -1) return 0;
@@ -219,9 +211,7 @@ static int cmd_create(int idx, const json& args) {
     return 0;
 }
 
-// ============================================================
 // /leave
-// ============================================================
 static int cmd_leave(int idx, const json& args) {
     if (!conn_exists(idx)) return 0;
 
@@ -234,9 +224,7 @@ static int cmd_leave(int idx, const json& args) {
     return 0;
 }
 
-// ============================================================
 // /prv 私聊
-// ============================================================
 static int cmd_prv(int idx, const json& args) {
     int fd = get_fd_of(idx);
     if (fd == -1) return 0;
@@ -266,9 +254,7 @@ static int cmd_prv(int idx, const json& args) {
     return 0;
 }
 
-// ============================================================
 // /psw 设置房间密码
-// ============================================================
 static int cmd_psw(int idx, const json& args) {
     int fd = get_fd_of(idx);
     if (fd == -1) return 0;
@@ -289,9 +275,7 @@ static int cmd_psw(int idx, const json& args) {
     return 0;
 }
 
-// ============================================================
 // /lock 锁定/解锁房间
-// ============================================================
 static int cmd_lock(int idx, const json& args) {
     int fd = get_fd_of(idx);
     if (fd == -1) return 0;
@@ -326,9 +310,7 @@ static int cmd_lock(int idx, const json& args) {
     return 0;
 }
 
-// ============================================================
 // /topic 设置房间主题
-// ============================================================
 static int cmd_topic(int idx, const json& args) {
     int fd = get_fd_of(idx);
     if (fd == -1) return 0;
@@ -354,9 +336,7 @@ static int cmd_topic(int idx, const json& args) {
     return 0;
 }
 
-// ============================================================
 // /info 房间信息
-// ============================================================
 static int cmd_info(int idx, const json& args) {
     int fd = get_fd_of(idx);
     if (fd == -1) return 0;
@@ -385,9 +365,7 @@ static int cmd_info(int idx, const json& args) {
     return 0;
 }
 
-// ============================================================
 // /setadmin 设置管理员
-// ============================================================
 static int cmd_setadmin(int idx, const json& args) {
     int fd = get_fd_of(idx);
     if (fd == -1) return 0;
@@ -441,9 +419,7 @@ static int cmd_setadmin(int idx, const json& args) {
     return 0;
 }
 
-// ============================================================
 // /unsetadmin 取消管理员
-// ============================================================
 static int cmd_unsetadmin(int idx, const json& args) {
     int fd = get_fd_of(idx);
     if (fd == -1) return 0;
@@ -493,9 +469,7 @@ static int cmd_unsetadmin(int idx, const json& args) {
     return 0;
 }
 
-// ============================================================
 // /transfer 转让房主
-// ============================================================
 static int cmd_transfer(int idx, const json& args) {
     int fd = get_fd_of(idx);
     if (fd == -1) return 0;
@@ -542,9 +516,7 @@ static int cmd_transfer(int idx, const json& args) {
     return 0;
 }
 
-// ============================================================
 // /dissolve 解散房间
-// ============================================================
 static int cmd_dissolve(int idx, const json& args) {
     int fd = get_fd_of(idx);
     if (fd == -1) return 0;
@@ -570,18 +542,14 @@ static int cmd_dissolve(int idx, const json& args) {
     return 0;
 }
 
-// ============================================================
-// /else 未知命令
-// ============================================================
+// /else 未知命令(控制台时期残留)
 static int cmd_else(int idx, const json& args) {
     resp_err_uid(idx, "help", errc::UNKNOWN_COMMAND,
                  "未知命令，可用命令：/list, /join, /create, /leave, /prv, /psw, /lock, /topic, /info, /setadmin, /unsetadmin, /transfer, /dissolve");
     return 0;
 }
 
-// ============================================================
 // /exit 退出
-// ============================================================
 static int cmd_exit(int idx, const json& args) {
     int fd = get_fd_of(idx);
     if (fd == -1) return -1;
@@ -590,9 +558,7 @@ static int cmd_exit(int idx, const json& args) {
     return -1;
 }
 
-// ============================================================
 // /cgpsw 修改密码
-// ============================================================
 static int cmd_cgpsw(int idx, const json& args) {
     int fd = get_fd_of(idx);
     if (fd == -1) return 0;
@@ -622,9 +588,7 @@ static int cmd_cgpsw(int idx, const json& args) {
     return 0;
 }
 
-// ============================================================
 // 命令注册
-// ============================================================
 void init_commands() {
     cmd_map["join"]     = cmd_join;
     cmd_map["kick"]     = cmd_kick;
@@ -647,11 +611,9 @@ void init_commands() {
     cmd_map["ping"]     = [](int idx, const json& args) { return 0; };
 }
 
-// ============================================================
 // 数据包入口
-// ============================================================
 static int handle_packet_impl(int fd, const json& j) {
-    // P0：在共享锁内确认连接存在并读取 uid 快照
+    // 在共享锁内确认连接存在并读取 uid 快照
     int conn_uid = -1;
     {
         std::shared_lock<std::shared_mutex> map_lock(conn_map_mtx);
@@ -662,7 +624,7 @@ static int handle_packet_impl(int fd, const json& j) {
 
     std::string type = j.value("type", "");
 
-    // ========== 未认证分支 ==========
+    //未认证分支
     if (conn_uid == -1) {
         if (type == "auth") {
             std::string username = j.value("username", "");
@@ -893,7 +855,7 @@ static int handle_packet_impl(int fd, const json& j) {
         }
     }
 
-    // ========== 已认证分支 ==========
+    //已认证分支
     if (type == "chat") {
         std::string msg = j.value("message", "");
         int uid;
@@ -919,7 +881,7 @@ static int handle_packet_impl(int fd, const json& j) {
 // 数据包入口：字段类型不对时 nlohmann 的 value() 会抛 type_error，
 // 而这里是在 worker 线程里跑的，异常逃出线程函数就是 std::terminate（整服退出）。
 // 所以在最外层兜住，回一条 PARAM_ERROR 给客户端，而不是让服务器死掉。
-//
+
 // 第二个参数 conn_id 是"这条任务该作用在谁身上"的凭证：
 // 主线程派发任务时携带的是连接代次，而任务可能在队列里排上一阵子才被执行。
 // 这段时间里原来的连接完全可能已经断开、fd 被 close，然后被内核复用给一条新连接。
