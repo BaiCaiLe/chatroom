@@ -1,3 +1,11 @@
+# 换行：仓库内统一 LF；Windows 检出按 text=auto 转换。
+# 脚本和文档强制 LF —— .sh 带 CRLF 到 Linux 上是 bad interpreter，文档带 CRLF 在 diff 里全是噪音。
+* text=auto
+*.sh text eol=lf
+*.md text eol=lf
+*.py text eol=lf
+*.sql text eol=lf
+
 # 自动设置语言统计（让 GitHub 正确识别为 C++ 项目）
 
 # C++ 源文件识别为 C++

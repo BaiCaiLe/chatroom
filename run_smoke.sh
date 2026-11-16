@@ -1,12 +1,14 @@
 #!/bin/bash
+# 路径全部按脚本所在目录算，clone 到哪个目录都能跑
+ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 PORT=8009
 
 # 数据库口令不在仓库里：环境变量优先，本地开发从 .env.local 读（已 gitignore）
-ENV_FILE=/home/le/chatroom/.env.local
+ENV_FILE=${ROOT}/.env.local
 if [ -f "$ENV_FILE" ]; then
     set -a; . "$ENV_FILE"; set +a
 fi
-: "${CHATROOM_DB_PASSWORD:?未设置 CHATROOM_DB_PASSWORD（可写进 /home/le/chatroom/.env.local）}"
+: "${CHATROOM_DB_PASSWORD:?未设置 CHATROOM_DB_PASSWORD（可写进 ${ROOT}/.env.local）}"
 DB_USER=${CHATROOM_DB_USER:-chatuser}
 
 # 等 8009 端口释放（旧服务器进程真的退出了）。
@@ -46,7 +48,7 @@ start_server() {
 # mysqld 恰好在重启窗口，清理静默失败，崩溃测试对着上一轮的旧数据通过了）
 CLEAN_OK=0
 for i in $(seq 1 30); do
-    if mysql -u"$DB_USER" -p"$CHATROOM_DB_PASSWORD" chatroom < /home/le/chatroom/cleanup_test_data.sql 2>/dev/null; then
+    if mysql -u"$DB_USER" -p"$CHATROOM_DB_PASSWORD" chatroom < ${ROOT}/cleanup_test_data.sql 2>/dev/null; then
         CLEAN_OK=1
         break
     fi
@@ -57,24 +59,24 @@ done
 # 重启服务器：清掉内存里残留的房间状态（数据库清了但内存 map 还在）
 pkill -f chat_server 2>/dev/null
 wait_port_free
-cd /home/le/chatroom/server
+cd ${ROOT}/server
 start_server || exit 1
 
 echo '=== 基础测试（登录/聊天）==='
-python3 /home/le/chatroom/smoke_test.py
+python3 ${ROOT}/smoke_test.py
 RC1=$?
 echo '=== 房间流转测试（create/join/kick/leave）==='
-python3 /home/le/chatroom/smoke_test_rooms.py
+python3 ${ROOT}/smoke_test_rooms.py
 RC2=$?
 echo '=== 房主名查库测试（setup：建房休眠）==='
-python3 /home/le/chatroom/smoke_test_owner.py setup
+python3 ${ROOT}/smoke_test_owner.py setup
 RC3=$?
 # 重启服务器但不清理数据库：房间只在库里，内存已清空，用来模拟"重启后复活房间"
 kill $SRV 2>/dev/null
 wait_port_free
 start_server || exit 1
 echo '=== 房主名查库测试（verify：复活后 owner 字段）==='
-python3 /home/le/chatroom/smoke_test_owner.py verify
+python3 ${ROOT}/smoke_test_owner.py verify
 RC4=$?
 
 # 崩溃恢复测试：人还在线时 kill -9，断线清理（updateUserRoom 补写）没机会跑，
@@ -83,7 +85,7 @@ kill $SRV 2>/dev/null
 wait_port_free
 echo '=== 崩溃恢复测试（setup：建房后挂住连接）==='
 start_server || exit 1
-python3 /home/le/chatroom/smoke_test_crash.py setup > /tmp/crash_setup.log 2>&1 &
+python3 ${ROOT}/smoke_test_crash.py setup > /tmp/crash_setup.log 2>&1 &
 SETUP=$!
 # 轮询 READY：出现即表示 create 已成功（修复后此时库也已写完）
 for i in $(seq 1 40); do
@@ -103,7 +105,7 @@ wait_port_free
 # 重启但不清理数据库：重登位置只能来自 create 当时落的库
 start_server || exit 1
 echo '=== 崩溃恢复测试（verify：kill -9 重启后重登）==='
-python3 /home/le/chatroom/smoke_test_crash.py verify
+python3 ${ROOT}/smoke_test_crash.py verify
 RC6V=$?
 [ $RC6V -ne 0 ] && RC6=1
 kill $SRV 2>/dev/null

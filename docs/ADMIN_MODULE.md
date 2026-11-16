@@ -1,7 +1,7 @@
 # 管理员模块 —— 本轮改动说明
 
 > 日期：2026-10-11
-> 范围：服务端（WSL `~/chatroom/server`）+ Qt 客户端（`D:\QtProject\chatroom-client`）+ 协议文档 + 冒烟测试
+> 范围：服务端（WSL `~/chatroom/server`）+ Qt 客户端（`客户端仓库`）+ 协议文档 + 冒烟测试
 > 结论：管理员从"半残的隐藏功能"变成**服务端强校验、客户端可见可控**的完整角色体系；73 项冒烟检查全通过
 
 ---
@@ -124,7 +124,7 @@
 
 **写库顺序**：`cmd_setadmin` / `cmd_unsetadmin` 都是**先 `addAdmin` / `removeAdmin` 写库，成功了才改内存 `admins_uid`**（`command_handler.cpp:425-434`、`479-487`），失败直接回 `DB_ERROR`。和 `cmd_topic`、`transfer_owner` 保持同一约定，避免"库里没写进去但内存已生效"的分叉状态。
 
-### 客户端（`D:\QtProject\chatroom-client`）
+### 客户端（`客户端仓库`）
 
 | 文件:行号 | 改动 |
 |---|---|
@@ -167,8 +167,7 @@
 | `PROTOCOL.md:320,322,323`（§5） | `NOT_IN_ROOM` / `CANNOT_TARGET_SELF` / `NO_SUCH_USER` 含义修订 |
 | `PROTOCOL.md:391-407`（§6.5） | 新增"设 / 撤管理员"交互时序图 |
 
-两份 `PROTOCOL.md` 内容一致，仅换行符不同（服务端 LF / 客户端 CRLF）：
-`~/chatroom/PROTOCOL.md`、`D:\QtProject\chatroom-client\PROTOCOL.md`
+当时两份 `PROTOCOL.md` 内容一致、只是换行符不同；现在客户端仓库不再保留副本，协议只留 `~/chatroom/PROTOCOL.md` 这一份。
 
 ### 测试
 

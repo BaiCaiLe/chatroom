@@ -1,14 +1,16 @@
 #!/bin/bash
+# 路径全部按脚本所在目录算，clone 到哪个目录都能跑
+ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # TSan 压测编排：启 TSan 版服务器 → 跑压测 → 收集 TSan 报告
 
 # 数据库口令走环境变量，本地从 .env.local 读（已 gitignore）
-if [ -f /home/le/chatroom/.env.local ]; then
-    set -a; . /home/le/chatroom/.env.local; set +a
+if [ -f ${ROOT}/.env.local ]; then
+    set -a; . ${ROOT}/.env.local; set +a
 fi
 
 pkill -f chat_server 2>/dev/null
 sleep 0.5
-cd /home/le/chatroom/server
+cd ${ROOT}/server
 
 export TSAN_OPTIONS="halt_on_error=0:second_deadlock_stack=1:history_size=7:log_path=/tmp/tsan_report"
 rm -f /tmp/tsan_report.*
@@ -16,7 +18,7 @@ rm -f /tmp/tsan_report.*
 SRV=$!
 sleep 2
 
-python3 /home/le/chatroom/stress_test.py
+python3 ${ROOT}/stress_test.py
 RC=$?
 
 kill $SRV 2>/dev/null

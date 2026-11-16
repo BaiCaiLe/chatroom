@@ -33,7 +33,7 @@
 cd ~/chatroom/server && make -j4 && ./chat_server   # 前台跑，Ctrl+C 退出（退出时自动保存状态）
 
 # 客户端（Windows）：Qt Creator 打开，或命令行
-cd /d/QtProject/chatroom-client
+cd /path/to/chatroom-client
 PATH="/c/Qt/Tools/mingw1310_64/bin:$PATH" /c/Qt/Tools/mingw1310_64/bin/mingw32-make.exe -f Makefile.Debug -j4
 ```
 

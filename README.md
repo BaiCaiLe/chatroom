@@ -4,12 +4,12 @@
 >
 > 从"练手的命令行聊天室"一路改成能挂公网的小系统，代码里注释比业务多，适合拿来看。
 
-[![C++](https://img.shields.io/badge/C%2B%2B-17-blue.svg)](https://gitee.com/li-shi-le/chatroom)
-[![Platform](https://img.shields.io/badge/Platform-Linux-blue.svg)](https://gitee.com/li-shi-le/chatroom)
+[![C++](https://img.shields.io/badge/C%2B%2B-17-blue.svg)](https://github.com/BaiCaiLe/chatroom)
+[![Platform](https://img.shields.io/badge/Platform-Linux-blue.svg)](https://github.com/BaiCaiLe/chatroom)
 [![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
-**服务端**（本仓库）：https://gitee.com/li-shi-le/chatroom
-**客户端**（独立仓库，Qt 6）：https://gitee.com/li-shi-le/chatroom-client
+**服务端**（本仓库）：https://github.com/BaiCaiLe/chatroom
+**客户端**（独立仓库，Qt 6）：https://github.com/BaiCaiLe/chatroom-client
 
 ---
 
@@ -151,7 +151,7 @@ chmod 600 deploy/certs/chatroom.key
 本地开发写进 `chatroom/.env.local`（已 gitignore，权限建议 600）：
 
 ```bash
-# /home/le/chatroom/.env.local
+# ~/chatroom/.env.local
 export CHATROOM_DB_PASSWORD='你的数据库密码'
 ```
 

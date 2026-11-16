@@ -1,7 +1,7 @@
 # chatroom 服务端 systemd 单元
 #
 # 安装（服务器上需要 root）：
-#   sudo cp /home/le/chatroom/deploy/chatroom.service /etc/systemd/system/
+#   sudo cp ~/chatroom/deploy/chatroom.service /etc/systemd/system/
 #   sudo systemctl daemon-reload
 #   sudo systemctl enable --now chatroom
 # 常用：
@@ -18,7 +18,7 @@
 # 停止时 systemd 先发 SIGTERM，走 server.cpp 里的自管道优雅退出（等 worker 收尾、
 # 保存用户位置）；90 秒没退才 SIGKILL 兜底。
 #
-# 生产机若用户/路径不同，改 User / Group / WorkingDirectory / ExecStart 三处。
+# 下面的 youruser 是占位，换成实际部署账号（User/Group/WorkingDirectory/ExecStart 四处一起改）。
 [Unit]
 Description=chatroom server (epoll reactor; TLS 9443, plain 127.0.0.1:8009)
 After=network-online.target mariadb.service mysql.service
@@ -26,10 +26,10 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-User=le
-Group=le
-WorkingDirectory=/home/le/chatroom/server
-ExecStart=/bin/bash -c 'set -a; . /home/le/chatroom/.env.local; set +a; exec ./chat_server'
+User=youruser
+Group=youruser
+WorkingDirectory=/home/youruser/chatroom/server
+ExecStart=/bin/bash -c 'set -a; . /home/youruser/chatroom/.env.local; set +a; exec ./chat_server'
 Restart=always
 RestartSec=2
 KillSignal=SIGTERM
