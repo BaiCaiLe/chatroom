@@ -73,6 +73,8 @@ public:
     
     // 仅查询已有房间；查不到或 SQL 失败返回 -1。
     int getRoomIdByName(const std::string& roomName);
+    // 启动时取全部房间 ID（按 id 升序）；只返回 id，属性由 loadRoomForInit 读取。
+    std::vector<int> loadAllRoomIds();
     // 用数据库事务同步旧成员、旧管理员、新成员和用户当前位置，不修改内存房间。
     bool moveUserToRoom(int uid, int fromRoomId, int toRoomId);
     // 查询固定成员 UID，结果可以包含离线用户；空结果也属于查询成功。

@@ -237,9 +237,8 @@ bool DatabaseHandler::loadRoomForInit(int roomId,
             return false;
         }
         // 先查房间主记录，再查管理员关系；这是两次查询，不是同一条 JOIN。
-        // 当前 SELECT 没有 topic 列，函数也不写 outTopic，不能据接口名字推断它已加载。
         std::unique_ptr<sql::PreparedStatement> pstmt(
-            conn->prepareStatement("SELECT name, owner_uid, locked, password FROM rooms WHERE id = ?")
+            conn->prepareStatement("SELECT name, topic, owner_uid, locked, password FROM rooms WHERE id = ?")
         );
         pstmt->setInt(1, roomId);
         std::unique_ptr<sql::ResultSet> res(pstmt->executeQuery());
@@ -251,6 +250,7 @@ bool DatabaseHandler::loadRoomForInit(int roomId,
 
         // 引用输出参数让调用者拿到资料；locked 的整数值转换成 C++ bool。
         outName = res->getString("name");
+        outTopic = res->getString("topic");
         outOwnerUid = res->getInt("owner_uid");
         outLocked = (res->getInt("locked") == 1);
         // SQL NULL 和空字符串不同，这里统一输出为空串；房间密码当前仍原样存储。
@@ -555,6 +555,29 @@ int DatabaseHandler::getRoomIdByName(const std::string& roomName) {
         std::cerr << "[Database] getRoomIdByName 失败: " << e.what() << std::endl;
         return -1;
     }
+}
+
+// 启动时一次性取回所有房间 ID，供 load_rooms() 逐个复活进内存。
+// 只取 id：房间属性仍走 loadRoomForInit，避免这里再抄一份字段映射。
+// 查询失败返回空列表，调用方按"没有房间可加载"处理。
+std::vector<int> DatabaseHandler::loadAllRoomIds() {
+    std::vector<int> ids;
+    try {
+        sql::Connection* conn = getThreadLocalConnection();
+        if (!conn) {
+            std::cerr << "[Database] 未初始化连接" << std::endl;
+            return ids;
+        }
+        std::unique_ptr<sql::Statement> stmt(conn->createStatement());
+        std::unique_ptr<sql::ResultSet> res(stmt->executeQuery("SELECT id FROM rooms ORDER BY id"));
+        while (res->next()) {
+            ids.push_back(res->getInt("id"));
+        }
+    } catch (const sql::SQLException& e) {
+        std::cerr << "[Database] loadAllRoomIds 失败: " << e.what() << std::endl;
+        ids.clear();
+    }
+    return ids;
 }
 
 bool DatabaseHandler::moveUserToRoom(int uid, int fromRoomId, int toRoomId) {

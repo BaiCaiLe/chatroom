@@ -806,6 +806,11 @@ int main() {
         init_default_room();
     }
 
+    // 重启后内存里只有大厅，其余房间还在 rooms 表里。
+    // list 命令读的是内存，不在这里补齐的话客户端重启后会看不到任何房间
+    // （房间没丢，只是没被加载）。必须放在起 worker / 收第一个包之前。
+    load_rooms();
+
     // epoll_wait 的输出数组：它把就绪的事件写进这个数组里，最多 MAX_EVENTS 个。
     struct epoll_event events[MAX_EVENTS];
 

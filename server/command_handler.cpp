@@ -99,9 +99,7 @@ static int cmd_join(int idx, const json& args) {
     return 0;
 }
 
-// ============================================================
 // /kick
-// ============================================================
 static int cmd_kick(int idx, const json& args) {
     int fd = get_fd_of(idx);
     if (fd == -1) return 0;

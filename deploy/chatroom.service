@@ -1,0 +1,39 @@
+# chatroom 服务端 systemd 单元
+#
+# 安装（服务器上需要 root）：
+#   sudo cp /home/le/chatroom/deploy/chatroom.service /etc/systemd/system/
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now chatroom
+# 常用：
+#   systemctl status chatroom
+#   journalctl -u chatroom -f
+#
+# 为什么不用 EnvironmentFile：
+#   .env.local 是 shell 格式（每行带 export），systemd 的 EnvironmentFile 只认
+#   KEY=VALUE，会把 export 开头的行当成无效赋值丢掉，结果 CHATROOM_DB_PASSWORD
+#   缺失、服务启动即退出。所以让 bash 把文件 source 进来，再用 exec 把 PID 交给
+#   chat_server —— exec 之后 systemd 追踪的就是服务进程本身，不是外层 bash。
+#
+# Restart=always：段错误、OOM、kill -9 都算退出，2 秒后自动拉起。
+# 停止时 systemd 先发 SIGTERM，走 server.cpp 里的自管道优雅退出（等 worker 收尾、
+# 保存用户位置）；90 秒没退才 SIGKILL 兜底。
+#
+# 生产机若用户/路径不同，改 User / Group / WorkingDirectory / ExecStart 三处。
+[Unit]
+Description=chatroom server (epoll reactor; TLS 9443, plain 127.0.0.1:8009)
+After=network-online.target mariadb.service mysql.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=le
+Group=le
+WorkingDirectory=/home/le/chatroom/server
+ExecStart=/bin/bash -c 'set -a; . /home/le/chatroom/.env.local; set +a; exec ./chat_server'
+Restart=always
+RestartSec=2
+KillSignal=SIGTERM
+TimeoutStopSec=90
+
+[Install]
+WantedBy=multi-user.target

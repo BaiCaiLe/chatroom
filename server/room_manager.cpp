@@ -521,6 +521,26 @@ bool is_room_member(int room_id, int client_uid) {
     return false;
 }
 
+// 启动阶段调用（此时还没起 worker，单线程），把库里已有的房间全部读进内存。
+// 不加载的话 rooms 里只有大厅，而 list 是从内存出的 —— 重启后客户端一个房间都看不到，
+// 房间其实还在库里，只是没人按名字 join 过、没被 revive_room_from_db 拉起来。
+// 逐个复活而不是在这里重写一份字段映射：房间属性的读取路径只有 loadRoomForInit 一条。
+void load_rooms() {
+    std::vector<int> ids = DatabaseHandler::getInstance().loadAllRoomIds();
+    int loaded = 0;
+    int failed = 0;
+    for (int id : ids) {
+        if (id == defaultRoomId) continue;   // 大厅由 init_default_room 建好
+        if (revive_room_from_db(id)) {
+            ++loaded;
+        } else {
+            ++failed;
+            std::cerr << "[系统] 房间 " << id << " 加载失败，跳过" << std::endl;
+        }
+    }
+    std::cout << "[系统] 从数据库加载房间：成功 " << loaded << " 个，失败 " << failed << " 个" << std::endl;
+}
+
 void save_rooms() {
     DatabaseHandler::getInstance().syncAllRoomsToDB(rooms);
 }

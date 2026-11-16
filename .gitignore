@@ -5,11 +5,9 @@
 *.swo
 *~
 
-# 编译生成的可执行文件（保留源码编译出来的，忽略最终二进制）
+# 编译生成的可执行文件（源码编译出来的，最终二进制不入库）
 chat_server
 chat_server_tsan
-client
-client.exe
 *.exe
 *.out
 *.app
@@ -32,7 +30,7 @@ client.exe
 *.bak
 *.tmp
 
-# CMake 相关（如果你用 CMake）
+# CMake 相关
 build/
 cmake-build-debug/
 cmake-build-release/
@@ -47,14 +45,13 @@ compile_commands.json
 # 测试生成的数据或临时文件
 Testing/
 .cache/
-cleanup_test_data.sql  # 如果是测试生成的，可以忽略，但如果是手写的源码则保留
 *.db
 *.sqlite
 
 # 证书私钥（自签证书的 key 绝不入库）
 deploy/certs/
 
-# Python 缓存（你的 smoke_test 脚本可能产生）
+# Python 缓存
 __pycache__/
 *.pyc
 *.pyo
